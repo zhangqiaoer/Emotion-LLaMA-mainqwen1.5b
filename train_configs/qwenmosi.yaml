@@ -1,0 +1,66 @@
+model:
+  arch: minigpt_v2
+  model_type: pretrain
+  max_txt_len: 512
+  image_size: 448
+  end_sym: "<|im_end|>"
+  llama_model: "/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints/Qwen2.5-1.5b-instruct"
+
+  use_grad_checkpoint: True
+  chat_template: True
+   # 把 Qwen 的 ChatML 结构直接写在 prompt_template 里
+   # {} 是你的任务描述，后面紧跟 assistant 标签引导生成
+  prompt_template: "<|im_start|>system\nYou are an emotional reasoning assistant.<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n"
+  lora_r: 64 
+  lora_alpha: 16
+  low_resource: False
+
+
+datasets:    
+  # --- 修改点 1: 确保这里的名称与 Dataset 类注册的一致 ---
+  mosi_imagination: 
+    batch_size: 4
+   
+run:
+  # --- 修改点 2: 指向新写的 Task ---
+  task: mosi_pretrain
+  
+  lr_sched: "linear_warmup_cosine_lr"
+  init_lr: 1e-5
+
+
+  min_lr: 1e-6
+  warmup_lr: 1e-6
+
+  weight_decay: 0.05
+  max_epoch: 20
+  num_workers: 6
+  
+  # --- 修改点 3: 根据 MOSI 实际大小调整 (2199 / batch_size) ---
+  iters_per_epoch: 550  # 4000
+
+  warmup_steps: 500 
+  seed: 42
+  output_dir: "/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints/save_checkpoint-mosi-qwen1.5b"
+
+  amp: False
+   # 这里不使用 AMP，因为 Qwen 1.5b 在某些 GPU上可能不太稳定，尤其是训练初期
+  resume_ckpt_path: null
+
+  evaluate: False 
+  train_splits: ["train"]
+  valid_splits: ["valid"]
+
+  device: "cuda"
+  world_size: 1
+  dist_url: "env://"
+  distributed: False
+
+  wandb_log: False
+  job_name: mosi_finetune
+  
+  # --- 修改点 4: 监控指标确认 ---
+  early_stop: True
+  patience: 3
+  monitor: "agg_metrics" # 对应 Task 返回的 Corr
+  monitor_mode: "max"    # 相关系数越大越好

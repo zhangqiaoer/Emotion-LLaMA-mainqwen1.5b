@@ -1,0 +1,32 @@
+__pycache__/
+*.pyc
+*.log
+
+# datasets
+dataset/
+datasets/
+data/
+videos/
+audio/
+frames/
+
+# checkpoints / models
+checkpoints/
+checkpoint/
+outputs/
+results/
+runs/
+wandb/
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.safetensors
+
+# env
+.env
+.venv/
+venv/
+conda/
+.DS_Store
+.vscode/

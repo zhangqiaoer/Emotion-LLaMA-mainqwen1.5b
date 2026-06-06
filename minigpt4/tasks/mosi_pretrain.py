@@ -1,0 +1,337 @@
+from minigpt4.common.registry import registry
+from minigpt4.tasks.base_task import BaseTask
+from minigpt4.datasets.data_utils import prepare_sample
+import math
+import torch
+import logging
+from minigpt4.common.logger import MetricLogger, SmoothedValue
+
+
+import re
+import nltk
+from nltk.translate.bleu_score import sentence_bleu, SmoothingFunction
+from rouge_score import rouge_scorer
+from bert_score import score as bert_score
+import numpy as np
+
+
+from sklearn.metrics import accuracy_score, f1_score
+
+@registry.register_task("mosi_pretrain")
+class MOSIPretrainTask(BaseTask):
+    """
+    针对 CMU-MOSI 数据集的预训练/微调任务
+    - 支持文本生成的生成损失 (gen_loss)
+    - 评估阶段支持 MOSI 标准指标 (MAE, Corr, Acc-2, Acc-7)
+    """
+
+    @classmethod
+    def setup_task(cls, cfg):
+        task = cls()
+        task.val_max_new_tokens = int(cfg.run_cfg.get("val_max_new_tokens", 256))
+        return task
+
+    def train_step(self, model, samples):
+        outputs = model(samples)
+        # 你之前已经确认用 loss
+        loss = outputs["loss"]
+        #print(outputs["loss"],"", "gen_loss:", outputs["gen_loss"], "emos_loss:", outputs["emos_loss"], "itc_loss:", outputs["itc_loss"])
+        return loss
+
+    def _train_inner_loop(
+        self,
+        epoch,
+        iters_per_epoch,
+        model,
+        data_loader,
+        optimizer,
+        lr_scheduler,
+        scaler=None,
+        start_iters=None,
+        log_freq=50,
+        cuda_enabled=False,
+        accum_grad_iters=1,
+    ):
+        use_amp = scaler is not None
+
+        if not hasattr(data_loader, "__next__"):
+            data_loader = iter(data_loader)
+
+        metric_logger = MetricLogger(delimiter="  ")
+        metric_logger.add_meter("lr", SmoothedValue(window_size=1, fmt="{value:.6f}"))
+        metric_logger.add_meter("loss", SmoothedValue(window_size=1, fmt="{value:.4f}"))
+
+        logging.info(f"Start MOSI training epoch {epoch}")
+        header = f"MOSI Train Epoch [{epoch}]"
+
+        for i in metric_logger.log_every(range(iters_per_epoch), log_freq, header):
+            samples = next(data_loader)
+            samples = prepare_sample(samples, cuda_enabled=cuda_enabled)    
+
+            samples.update(
+                {
+                    "epoch": epoch,
+                    "num_iters_per_epoch": iters_per_epoch,
+                    "iters": i,
+                }
+            )
+
+            lr_scheduler.step(cur_epoch=epoch, cur_step=i)
+
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                loss = self.train_step(model, samples)
+
+            if use_amp:
+                scaler.scale(loss).backward()
+            else:
+                loss.backward()
+
+            if (i + 1) % accum_grad_iters == 0:
+                if use_amp:
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
+                optimizer.zero_grad()
+
+            metric_logger.update(loss=loss.item())
+            metric_logger.update(lr=optimizer.param_groups[0]["lr"])
+
+        metric_logger.synchronize_between_processes()
+        logging.info("Averaged stats: " + str(metric_logger.global_avg()))
+
+        return {
+            k: "{:.6f}".format(meter.global_avg)
+            for k, meter in metric_logger.meters.items()
+        }
+
+
+    def valid_step(self, model, samples):
+                # 1. 前向传播计算验证集 Loss
+                outputs = model(samples)
+                loss_val = float(outputs["loss"].detach().item())
+                emos_pred_head = outputs["emos_pred"].detach().cpu().numpy()  # 回归头预测（仅对比用）
+
+                # 2. 生成文本推理结果
+                generated = model.generate_from_samples(
+                    samples,
+                    max_new_tokens=getattr(self, "val_max_new_tokens", 256),
+                    num_beams=1,
+                    repetition_penalty=1.15,
+                    do_sample=False
+                )
+
+                results = []
+                for i in range(len(generated)):
+                    gen_text = generated[i]
+                    
+                    # --- 核心：从生成文本中解析 [Sentiment Score] ---
+                    pred_score = 0.0  # 默认值（解析失败时用）
+                    match = re.search(r"\[Sentiment Score\]:\s*(-?\d+\.?\d*)", gen_text)
+                    if match:
+                        try:
+                            pred_score = float(match.group(1))
+                        except ValueError:
+                            pred_score = 0.0
+
+                    # 获取真实标签
+                    gt_score = samples["sentiment"][i].item()
+                    head_pred = float(emos_pred_head[i].item()) if hasattr(emos_pred_head[i], 'item') else float(emos_pred_head[i])
+
+                    results.append({
+                        "loss": loss_val,
+                        "generated": gen_text,
+                        "gt_text": samples["answer"][i], 
+                        "sent_pred": pred_score,           # 从文本解析的分数（主指标）
+                        "sent_head_pred": head_pred,        # 回归头分数（仅对比）
+                        "sent_gt": gt_score
+                    })
+                    
+                return results
+
+    
+
+    def after_evaluation(self, val_result, split_name, epoch):
+            if not val_result:
+                return {"agg_metrics": 0.0}
+
+            # 整理预测值和真实值
+            losses = [item["loss"] for item in val_result]
+            generated = [item["generated"] for item in val_result]
+            gt = [item["gt_text"] for item in val_result]
+            
+            # 确保是 float32 类型的 numpy 数组
+            y_pred = np.array([item["sent_pred"] for item in val_result], dtype=np.float32)
+            y_true = np.array([item["sent_gt"] for item in val_result], dtype=np.float32)
+
+            # 1. 计算文本生成指标
+            mean_loss = sum(losses) / len(losses)
+            bleu = self.compute_bleu(generated, gt)
+            rouge = self.compute_rouge(generated, gt)
+            bertscore = self.compute_bertscore(generated, gt)
+            
+            # 2. 计算 MOSI 标准回归/分类指标
+            # 计算 MAE
+            mae = np.mean(np.abs(y_pred - y_true))
+
+            # 计算相关系数 Corr (增加对 NaN 的处理)
+            try:
+                corr = np.corrcoef(y_pred, y_true)[0][1]
+                if np.isnan(corr): corr = 0.0
+            except:
+                corr = 0.0
+
+
+        
+        #基于区间 [a_min, a_max] 将预测值和真实值分成几个类别，然后计算准确率。这里分别计算了三个区间（[-3, 3]、[-2, 2] 和 [-1, 1]）的准确率。
+        
+            y_preds_a3 = np.clip(y_pred, -1.0, 1.0)
+            y_true_a3 = np.clip(y_true, -1.0, 1.0)
+            mult_a3 = self.__multiclass_acc(y_preds_a3, y_true_a3)
+
+
+            y_preds_a5 = np.clip(y_pred, -2.0, 2.0)
+            y_true_a5 = np.clip(y_true, -2.0, 2.0)
+            mult_a5 = self.__multiclass_acc(y_preds_a5, y_true_a5)
+        
+
+            # Acc-7 (按论文惯例，clip 到 [-3, 3] 后四舍五入匹配)
+            y_pred_a7 = np.clip(y_pred, -3.0, 3.0)
+            y_true_a7 = np.clip(y_true, -3.0, 3.0)
+            mult_a7 = self.__multiclass_acc(y_pred_a7, y_true_a7)
+
+            # Acc-2 Non-0 (不包含 0 的二分类)
+            non_zeros = np.array([i for i, e in enumerate(y_true) if e != 0])
+            if len(non_zeros) > 0:
+                nz_truth = (y_true[non_zeros] > 0)
+                nz_preds = (y_pred[non_zeros] > 0)
+                non_zeros_acc2 = accuracy_score(nz_truth, nz_preds)
+                non_zeros_f1 = f1_score(nz_truth, nz_preds, average='weighted')
+            else:
+                non_zeros_acc2, non_zeros_f1 = 0.0, 0.0
+
+            # Acc-2 Has-0 (包含 0 的二分类)
+            binary_truth = (y_true >= 0)
+            binary_preds = (y_pred >= 0)
+            has0_acc2 = accuracy_score(binary_truth, binary_preds)
+            has0_f1 = f1_score(binary_truth, binary_preds, average='weighted')
+
+            # 3. 组装结果
+            eval_results = {
+                "val_loss": round(float(mean_loss), 4),
+                "MAE": round(float(mae), 4),
+                "Corr": round(float(corr), 4),
+                "Non0_Acc2": round(float(non_zeros_acc2), 4),
+                "Non0_F1": round(float(non_zeros_f1), 4),
+                "Has0_Acc2": round(float(has0_acc2), 4),
+                "Has0_F1": round(float(has0_f1), 4),
+                "Mult_acc_5": round(float(mult_a5), 4),
+                "Mult_Acc7": round(float(mult_a7), 4),
+                "BLEU": round(float(bleu), 4),
+                "ROUGE": round(float(rouge), 4),
+                "BERTScore": round(float(bertscore), 4),
+                "agg_metrics": round(float(corr), 4) # 也可以用 -mae，看你倾向哪个指标
+            }
+
+            logging.info(f"[{split_name}] Epoch {epoch} Results: {eval_results}")
+            
+            return eval_results
+   
+
+    # --- 以下保留你原有的生成指标计算函数 ---
+    def compute_bleu(self, generated, gt):
+        if not generated or not gt: return 0.0
+        smoothie = SmoothingFunction().method1
+        scores = [sentence_bleu([t.split()], g.split(), smoothing_function=smoothie) 
+                  for g, t in zip(generated, gt) if g and t]
+        return sum(scores) / len(scores) if scores else 0.0
+
+    # (Rouge 和 BERTScore 函数可以根据需要保留，逻辑一致)
+
+   
+    def __multiclass_acc(self, preds, truths):
+        """
+        MOSI 标准多分类准确率计算：将连续值四舍五入到最近的整数进行匹配
+        """
+        return np.sum(np.round(preds) == np.round(truths)) / float(len(truths))
+
+
+    def compute_bleu(self, generated, gt):
+        
+        if not generated or not gt:
+            return 0.0
+        smoothie = SmoothingFunction().method1
+        scores = []
+        for g, t in zip(generated, gt):
+            if not g or not t:
+                scores.append(0.0)
+                continue
+            try:
+                score = sentence_bleu([t.split()], g.split(), smoothing_function=smoothie)
+                scores.append(score)
+            except:
+                scores.append(0.0)
+        return sum(scores) / len(scores)
+
+
+
+    def compute_rouge(self,generated, gt):
+        
+        if not generated or not gt:
+            return 0.0
+        scorer = rouge_scorer.RougeScorer(["rougeL"], use_stemmer=True)
+        scores = []
+        for g, t in zip(generated, gt):
+            if not g or not t:
+                scores.append(0.0)
+                continue
+            score = scorer.score(t, g)
+            scores.append(score["rougeL"].fmeasure)
+        return sum(scores) / len(scores)
+
+
+    def compute_bertscore(self, generated, gt):
+
+        if not generated or not gt:
+            return 0.0
+        # 过滤空字符串，防止 bert-score 报错
+        pairs = [(g, t) for g, t in zip(generated, gt) if g and t]
+        if not pairs:
+            return 0.0
+        
+        g_list, t_list = zip(*pairs)
+        try:
+            P, R, F1 = bert_score(g_list, t_list, lang="en", rescale_with_baseline=True, verbose=False)
+            return F1.mean().item()
+        except Exception as e:
+            logging.error(f"BERTScore calculation failed: {e}")
+            return 0.0
+
+
+    def compute_emotion_acc(self, pred, gt):
+
+        if not pred or not gt:
+            return 0.0
+
+        try:
+            return accuracy_score(gt, pred)
+        except:
+            return 0.0
+        
+
+    def compute_emotion_f1(self, pred, gt):
+
+        if not pred or not gt:
+            return 0.0
+
+        try:
+            return f1_score(gt, pred, average="macro")
+        except:
+            return 0.0
+        
+
+
+
+
+
+ 
