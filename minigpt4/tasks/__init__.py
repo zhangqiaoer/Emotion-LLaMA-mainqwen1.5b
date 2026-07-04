@@ -9,6 +9,7 @@ from minigpt4.common.registry import registry
 from minigpt4.tasks.base_task import BaseTask
 from minigpt4.tasks.mosi_pretrain import MOSIPretrainTask
 from minigpt4.tasks.mosi_grpo import MOSIGRPOTask
+from minigpt4.tasks.sims_grpo import SIMSGRPOTask
 
 def setup_task(cfg):
     assert "task" in cfg.run_cfg, "Task name must be provided."

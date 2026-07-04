@@ -29,6 +29,10 @@ class MOSIGRPOTask(MOSIPretrainTask):
         task.grpo_length_bonus = float(run_cfg.get("grpo_length_bonus", 0.02))
         task.grpo_similarity_scale = float(run_cfg.get("grpo_similarity_scale", 0.2))
         task.grpo_similarity_min_tokens = int(run_cfg.get("grpo_similarity_min_tokens", 3))
+        task.grpo_use_sentiment_reward = bool(run_cfg.get("grpo_use_sentiment_reward", True))
+        task.grpo_use_format_reward = bool(run_cfg.get("grpo_use_format_reward", True))
+        task.grpo_use_length_reward = bool(run_cfg.get("grpo_use_length_reward", True))
+        task.grpo_use_similarity_reward = bool(run_cfg.get("grpo_use_similarity_reward", True))
         return task
 
     def train_step(self, model, samples):
@@ -175,32 +179,36 @@ class MOSIGRPOTask(MOSIPretrainTask):
                 gen_fields = self._extract_target_fields(text)
 
                 # 1) Sentiment reward: closer predicted score gets higher reward.
-                pred_score = self._extract_sentiment_score(text)
-                if pred_score is None:
-                    reward = -3.0
-                else:
-                    reward = -abs(pred_score - label) * self.grpo_reward_scale
+                reward = 0.0
+                if self.grpo_use_sentiment_reward:
+                    pred_score = self._extract_sentiment_score(text)
+                    if pred_score is None:
+                        reward = -3.0
+                    else:
+                        reward = -abs(pred_score - label) * self.grpo_reward_scale
 
                 # 2) Format reward: require the final score field.
-                if "[Sentiment Score]" in text:
+                if self.grpo_use_format_reward and "[Sentiment Score]" in text:
                     reward += self.grpo_format_bonus
 
                 # 3) Length reward: discourage empty output and very long rambling output.
-                token_count = len(text.split())
-                if 5 <= token_count <= 220:
-                    reward += self.grpo_length_bonus
-                else:
-                    reward -= self.grpo_length_bonus
+                if self.grpo_use_length_reward:
+                    token_count = self._generation_length(text)
+                    if 5 <= token_count <= 220:
+                        reward += self.grpo_length_bonus
+                    else:
+                        reward -= self.grpo_length_bonus
 
                 # 4) Description similarity reward: compare generated target descriptions with GT.
-                sim_reward = 0.0
-                for key in target_keys:
-                    if key in gt_fields and key in gen_fields:
-                        gt_tokens = gt_fields[key].split()
-                        gen_tokens = gen_fields[key].split()
-                        if len(gt_tokens) >= self.grpo_similarity_min_tokens and len(gen_tokens) >= self.grpo_similarity_min_tokens:
-                            sim_reward += self._simple_token_overlap(gt_tokens, gen_tokens)
-                reward += sim_reward * self.grpo_similarity_scale
+                if self.grpo_use_similarity_reward:
+                    sim_reward = 0.0
+                    for key in target_keys:
+                        if key in gt_fields and key in gen_fields:
+                            gt_tokens = self._description_tokens(gt_fields[key])
+                            gen_tokens = self._description_tokens(gen_fields[key])
+                            if len(gt_tokens) >= self.grpo_similarity_min_tokens and len(gen_tokens) >= self.grpo_similarity_min_tokens:
+                                sim_reward += self._simple_token_overlap(gt_tokens, gen_tokens)
+                    reward += sim_reward * self.grpo_similarity_scale
 
                 rewards.append(reward)
             rows.append(rewards)
@@ -224,6 +232,12 @@ class MOSIGRPOTask(MOSIPretrainTask):
         if not gt_set or not gen_set:
             return 0.0
         return len(gt_set & gen_set) / len(gt_set | gen_set)
+
+    def _description_tokens(self, text):
+        return text.split()
+
+    def _generation_length(self, text):
+        return len(text.split())
 
     def _normalize_group_rewards(self, rewards):
         mean = rewards.mean(dim=1, keepdim=True) # 求每组的平均值

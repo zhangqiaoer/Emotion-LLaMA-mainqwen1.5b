@@ -3,7 +3,7 @@ set -euo pipefail
 
 GPU_ID="${GPU_ID:-2}"
 CFG_PATH="${CFG_PATH:-train_configs/qwenmosi_grpo.yaml}"
-MODE_ORDER="${MODE_ORDER:-2 3}"
+MODE_ORDER="${MODE_ORDER:-3}"
 SFT_ROOT="${SFT_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints/save_checkpoint-mosi-qwen1.5b}"
 RUN_ROOT="${RUN_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints/save_checkpoint-mosi-qwen1.5b-v2grpo}"
 LOG_DIR="${LOG_DIR:-$RUN_ROOT}"
