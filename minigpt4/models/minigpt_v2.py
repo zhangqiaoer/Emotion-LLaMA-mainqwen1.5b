@@ -44,6 +44,10 @@ class MiniGPTv2(MiniGPTBase):
             use_gated_sentiment_head=False,
             gated_hidden_dim=256,
             gated_dropout=0.1,
+            gated_training_stage="joint",
+            gated_lambda_sent=1.0,
+            gated_lambda_desc=0.2,
+            gated_lambda_cons=0.2,
     ):
         # lora_target_modules = ["q_proj", "v_proj"]
         # lora_r=128
@@ -68,6 +72,10 @@ class MiniGPTv2(MiniGPTBase):
             use_gated_sentiment_head=use_gated_sentiment_head,
             gated_hidden_dim=gated_hidden_dim,
             gated_dropout=gated_dropout,
+            gated_training_stage=gated_training_stage,
+            gated_lambda_sent=gated_lambda_sent,
+            gated_lambda_desc=gated_lambda_desc,
+            gated_lambda_cons=gated_lambda_cons,
         )
 
         #img_f_dim = self.visual_encoder.num_features * 4
@@ -147,6 +155,10 @@ class MiniGPTv2(MiniGPTBase):
         use_gated_sentiment_head = cfg.get("use_gated_sentiment_head", False)
         gated_hidden_dim = cfg.get("gated_hidden_dim", 256)
         gated_dropout = cfg.get("gated_dropout", 0.1)
+        gated_training_stage = cfg.get("gated_training_stage", "joint")
+        gated_lambda_sent = cfg.get("gated_lambda_sent", 1.0)
+        gated_lambda_desc = cfg.get("gated_lambda_desc", 0.2)
+        gated_lambda_cons = cfg.get("gated_lambda_cons", 0.2)
 
         model = cls(
             vit_model=vit_model,
@@ -168,6 +180,10 @@ class MiniGPTv2(MiniGPTBase):
             use_gated_sentiment_head=use_gated_sentiment_head,
             gated_hidden_dim=gated_hidden_dim,
             gated_dropout=gated_dropout,
+            gated_training_stage=gated_training_stage,
+            gated_lambda_sent=gated_lambda_sent,
+            gated_lambda_desc=gated_lambda_desc,
+            gated_lambda_cons=gated_lambda_cons,
         )
 
         ckpt_path = cfg.get("ckpt", "")  # load weights of MiniGPT-4

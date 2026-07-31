@@ -154,6 +154,10 @@ class MiniGPTBase(BaseModel):
         use_gated_sentiment_head=False,
         gated_hidden_dim=256,
         gated_dropout=0.1,
+        gated_training_stage="joint",
+        gated_lambda_sent=1.0,
+        gated_lambda_desc=0.2,
+        gated_lambda_cons=0.2,
        
     ):
         super().__init__()
@@ -231,12 +235,27 @@ class MiniGPTBase(BaseModel):
         # 新路线默认关闭，因此旧 YAML、旧 checkpoint 和原论文实验保持原行为。
         self.use_gated_sentiment_head = use_gated_sentiment_head
         self.gated_sentiment_head = None
+        self.gated_training_stage = gated_training_stage
+        self.gated_lambda_sent = gated_lambda_sent
+        self.gated_lambda_desc = gated_lambda_desc
+        self.gated_lambda_cons = gated_lambda_cons
         if self.use_gated_sentiment_head:
+            if self.gated_training_stage not in {"direct_warmup", "joint"}:
+                raise ValueError(
+                    "gated_training_stage must be 'direct_warmup' or 'joint', "
+                    f"got {self.gated_training_stage!r}"
+                )
             self.gated_sentiment_head = GatedResidualSentimentHead(
                 hidden_size=hidden_size,
                 fusion_dim=gated_hidden_dim,
                 dropout=gated_dropout,
             )
+            if self.gated_training_stage == "direct_warmup":
+                # 第一阶段只训练 Direct 锚点；第二阶段再开放 gate/residual。
+                for parameter in self.gated_sentiment_head.residual_head.parameters():
+                    parameter.requires_grad = False
+                for parameter in self.gated_sentiment_head.gate_head.parameters():
+                    parameter.requires_grad = False
         
 
         # 0: unused, 1: audio missing, 2: vision missing
@@ -621,6 +640,56 @@ class MiniGPTBase(BaseModel):
 
         return cond_embeds, cond_atts, regress_embeds, regress_atts, part_targets, feat_len
 
+    def _build_gated_masks(
+        self,
+        attention_mask,
+        targets,
+        input_lens,
+        bos_offset,
+        description_answers,
+    ):
+        """构造可见条件与描述 token 的互斥 mask，排除真实情感分数。"""
+        condition_mask = torch.zeros_like(attention_mask, dtype=torch.bool)
+        description_mask = torch.zeros_like(attention_mask, dtype=torch.bool)
+
+        for index, input_len in enumerate(input_lens):
+            condition_end = int(input_len) + bos_offset
+            condition_mask[index, :condition_end] = attention_mask[
+                index, :condition_end
+            ].bool()
+
+            description = description_answers[index].strip()
+            if not description:
+                raise ValueError(
+                    "description_answer cannot be empty when gated sentiment is enabled"
+                )
+            description_ids = self.llama_tokenizer(
+                description,
+                return_tensors="pt",
+                add_special_tokens=False,
+            ).input_ids
+            description_len = int(description_ids.shape[1])
+            available_target_len = int(targets[index].ne(-100).sum().item())
+            description_len = min(description_len, available_target_len)
+            description_mask[
+                index, condition_end : condition_end + description_len
+            ] = True
+
+        return condition_mask, description_mask
+
+    @staticmethod
+    def _masked_mean(hidden_states, mask):
+        mask = mask.unsqueeze(-1).to(hidden_states.dtype)
+        return (hidden_states * mask).sum(dim=1) / mask.sum(dim=1).clamp_min(1.0)
+
+    @staticmethod
+    def _reduce_sample_loss(sample_loss, reduction):
+        if reduction == "none":
+            return sample_loss
+        if reduction == "sum":
+            return sample_loss.sum()
+        return sample_loss.mean()
+
     def forward(self, samples, reduction='mean'):
         # import pdb
         # pdb.set_trace()
@@ -766,7 +835,65 @@ class MiniGPTBase(BaseModel):
         # print(torch.isnan(hidden_states).any())
         # print(torch.isinf(hidden_states).any())
         # print(hidden_states.mean(), hidden_states.std())
-        total_loss= gen_loss
+        total_loss = gen_loss
+        gated_outputs = None
+        sentiment_loss = None
+        description_loss = None
+        consistency_loss = None
+
+        if self.use_gated_sentiment_head:
+            description_answers = samples.get("description_answer")
+            if description_answers is None:
+                raise KeyError(
+                    "Gated sentiment training requires samples['description_answer']"
+                )
+
+            condition_mask, description_mask = self._build_gated_masks(
+                attention_mask=attention_mask,
+                targets=targets,
+                input_lens=input_lens,
+                bos_offset=bos_offset,
+                description_answers=description_answers,
+            )
+            head_dtype = next(self.gated_sentiment_head.parameters()).dtype
+            visible_repr = self._masked_mean(hidden_states, condition_mask).to(
+                head_dtype
+            )
+            imagination_repr = self._masked_mean(
+                hidden_states, description_mask
+            ).to(head_dtype)
+            gated_outputs = self.gated_sentiment_head(
+                visible_repr, imagination_repr
+            )
+
+            sentiment_per_sample = F.smooth_l1_loss(
+                gated_outputs["final_pred"],
+                sentiment_labels,
+                reduction="none",
+            )
+            # 可见模态锚点也直接接受监督，避免 gate 学会完全绕过 Direct。
+            consistency_per_sample = F.smooth_l1_loss(
+                gated_outputs["direct_pred"],
+                sentiment_labels,
+                reduction="none",
+            )
+
+            description_targets = targets.masked_fill(~description_mask, -100)
+            description_loss = self._compute_causal_lm_loss(
+                outputs.logits, description_targets, reduction
+            )
+            sentiment_loss = self._reduce_sample_loss(
+                sentiment_per_sample, reduction
+            )
+            consistency_loss = self._reduce_sample_loss(
+                consistency_per_sample, reduction
+            )
+            total_loss = (
+                self.gated_lambda_sent * sentiment_loss
+                + self.gated_lambda_desc * description_loss
+                + self.gated_lambda_cons * consistency_loss
+            )
+            emos_pred = gated_outputs["final_pred"]
 
 
 
@@ -783,7 +910,7 @@ class MiniGPTBase(BaseModel):
         #     rl_loss = -torch.log(outputs.logits.softmax(dim=-1)) * reward.unsqueeze(-1)
         #     total_loss += 0.05 * rl_loss.mean()
 
-        return {
+        result = {
             "loss": total_loss,
             "gen_loss": gen_loss,
             #"emos_loss": emos_loss,
@@ -791,6 +918,89 @@ class MiniGPTBase(BaseModel):
             "emos_pred": emos_pred,        # 预测的浮点数值
             "sentiment": sentiment_labels, # 真实的浮点数值
         }
+        if gated_outputs is not None:
+            result.update(
+                {
+                    "direct_pred": gated_outputs["direct_pred"],
+                    "gated_residual": gated_outputs["residual"],
+                    "gated_weight": gated_outputs["gate"],
+                    "sentiment_loss": sentiment_loss,
+                    "description_loss": description_loss,
+                    "consistency_loss": consistency_loss,
+                }
+            )
+        return result
+
+    @torch.no_grad()
+    def predict_gated_sentiment(self, samples, generated_descriptions):
+        """使用模型自己生成的描述计算最终情感分数，避免验证时读取 GT 描述。"""
+        if not self.use_gated_sentiment_head:
+            raise RuntimeError("Gated sentiment head is not enabled")
+
+        descriptions = [
+            text.strip() or "[No reliable missing-modality description]"
+            for text in generated_descriptions
+        ]
+        inference_samples = dict(samples)
+        inference_samples["answer"] = descriptions
+        inference_samples["description_answer"] = descriptions
+
+        (
+            cond_embeds,
+            cond_atts,
+            regress_embeds,
+            regress_atts,
+            part_targets,
+            _,
+        ) = self.preparing_embedding(inference_samples)
+        inputs_embeds, attention_mask, input_lens = self.concat_emb_input_output(
+            cond_embeds, cond_atts, regress_embeds, regress_atts
+        )
+
+        bos_offset = 0
+        if self.llama_tokenizer.bos_token_id is not None:
+            bos = torch.ones_like(part_targets[:, :1]) * self.llama_tokenizer.bos_token_id
+            bos_embeds = self.embed_tokens(bos)
+            bos_atts = cond_atts[:, :1]
+            inputs_embeds = torch.cat([bos_embeds, inputs_embeds], dim=1)
+            attention_mask = torch.cat([bos_atts, attention_mask], dim=1)
+            bos_offset = 1
+
+        pseudo_targets = torch.full(
+            attention_mask.shape,
+            -100,
+            dtype=torch.long,
+            device=attention_mask.device,
+        )
+        for index, target in enumerate(part_targets):
+            start = int(input_lens[index]) + bos_offset
+            pseudo_targets[index, start : start + len(target)] = target
+
+        with self.maybe_autocast():
+            outputs = self.llama_model(
+                inputs_embeds=inputs_embeds,
+                attention_mask=attention_mask,
+                return_dict=True,
+                labels=None,
+                output_hidden_states=True,
+            )
+
+        condition_mask, description_mask = self._build_gated_masks(
+            attention_mask=attention_mask,
+            targets=pseudo_targets,
+            input_lens=input_lens,
+            bos_offset=bos_offset,
+            description_answers=descriptions,
+        )
+        hidden_states = outputs.hidden_states[-1]
+        head_dtype = next(self.gated_sentiment_head.parameters()).dtype
+        visible_repr = self._masked_mean(hidden_states, condition_mask).to(head_dtype)
+        imagination_repr = self._masked_mean(
+            hidden_states, description_mask
+        ).to(head_dtype)
+        gated_outputs = self.gated_sentiment_head(visible_repr, imagination_repr)
+        gated_outputs["generated_descriptions"] = descriptions
+        return gated_outputs
 
     def _compute_causal_lm_loss(self, logits, labels, reduction="mean"):
         shift_logits = logits[..., :-1, :].contiguous()

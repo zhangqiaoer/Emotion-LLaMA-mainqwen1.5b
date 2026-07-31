@@ -139,6 +139,17 @@ class MOSIPretrainTask(BaseTask):
                     do_sample=False
                 )
 
+                # gated V2 必须使用模型自己生成的描述做第二次前向，
+                # 不能使用上面 teacher-forcing 前向中的 GT 描述预测验证指标。
+                use_gated_sentiment = bool(
+                    getattr(model, "use_gated_sentiment_head", False)
+                )
+                gated_predictions = None
+                if use_gated_sentiment:
+                    gated_predictions = model.predict_gated_sentiment(
+                        samples, generated
+                    )
+
                 results = []
                 for i in range(len(generated)):
                     gen_text = generated[i]
@@ -146,24 +157,36 @@ class MOSIPretrainTask(BaseTask):
                     # --- 核心：从生成文本中解析 [Sentiment Score] ---
                     pred_score = 0.0  # 默认值（解析失败时用）
                     parse_success = False
-                    match = re.search(r"\[Sentiment Score\]:\s*(-?\d+\.?\d*)", gen_text)
-                    if match:
-                        try:
-                            pred_score = float(match.group(1))
-                            parse_success = True
-                        except ValueError:
-                            pred_score = 0.0
+                    if use_gated_sentiment:
+                        pred_score = float(
+                            gated_predictions["final_pred"][i].detach().cpu().item()
+                        )
+                        parse_success = math.isfinite(pred_score)
+                    else:
+                        match = re.search(
+                            r"\[Sentiment Score\]:\s*(-?\d+\.?\d*)", gen_text
+                        )
+                        if match:
+                            try:
+                                pred_score = float(match.group(1))
+                                parse_success = True
+                            except ValueError:
+                                pred_score = 0.0
 
                     # 获取真实标签
                     gt_score = samples["sentiment"][i].item()
-                    head_pred = float(emos_pred_head[i].item()) if hasattr(emos_pred_head[i], 'item') else float(emos_pred_head[i])
+                    if use_gated_sentiment:
+                        # gated 主指标来自生成描述的第二次前向，不记录含 GT 描述的 head。
+                        head_pred = pred_score
+                    else:
+                        head_pred = float(emos_pred_head[i].item()) if hasattr(emos_pred_head[i], 'item') else float(emos_pred_head[i])
 
                     # 样本标识和缺失模式用于对齐 Direct 与 SPI 的逐样本预测。
                     # 这些字段只影响评测结果导出，不参与 loss 或模型前向计算。
                     sample_id = _get_batch_value(samples.get("sample_id"), i)
                     missing_mode = _get_batch_value(samples.get("missing_mode"), i)
 
-                    results.append({
+                    result = {
                         "sample_id": sample_id,
                         "missing_mode": missing_mode,
                         "loss": loss_val,
@@ -173,7 +196,31 @@ class MOSIPretrainTask(BaseTask):
                         "sent_head_pred": head_pred,        # 回归头分数（仅对比）
                         "sent_gt": gt_score,
                         "parse_success": parse_success
-                    })
+                    }
+                    if use_gated_sentiment:
+                        result.update(
+                            {
+                                "direct_sent_pred": float(
+                                    gated_predictions["direct_pred"][i]
+                                    .detach()
+                                    .cpu()
+                                    .item()
+                                ),
+                                "gated_residual": float(
+                                    gated_predictions["residual"][i]
+                                    .detach()
+                                    .cpu()
+                                    .item()
+                                ),
+                                "gated_weight": float(
+                                    gated_predictions["gate"][i]
+                                    .detach()
+                                    .cpu()
+                                    .item()
+                                ),
+                            }
+                        )
+                    results.append(result)
                     
                 return results
 
