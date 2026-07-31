@@ -41,6 +41,9 @@ class MiniGPTv2(MiniGPTBase):
             max_context_len=3800,
             low_resource=False,  # use 8 bit and put vit in cpu
             device_8bit=0,  # the device of 8bit model should be set when loading and cannot be changed anymore.
+            use_gated_sentiment_head=False,
+            gated_hidden_dim=256,
+            gated_dropout=0.1,
     ):
         # lora_target_modules = ["q_proj", "v_proj"]
         # lora_r=128
@@ -62,6 +65,9 @@ class MiniGPTv2(MiniGPTBase):
             lora_target_modules=lora_target_modules,
             lora_alpha=lora_alpha,
             lora_dropout=lora_dropout,
+            use_gated_sentiment_head=use_gated_sentiment_head,
+            gated_hidden_dim=gated_hidden_dim,
+            gated_dropout=gated_dropout,
         )
 
         #img_f_dim = self.visual_encoder.num_features * 4
@@ -137,6 +143,10 @@ class MiniGPTv2(MiniGPTBase):
 
         use_grad_checkpoint_llm = cfg.get("use_grad_checkpoint_llm", False)
         max_context_len = cfg.get("max_context_len", 3800)
+        # gated residual 默认关闭，只有 V2 专用 YAML 才会显式启用。
+        use_gated_sentiment_head = cfg.get("use_gated_sentiment_head", False)
+        gated_hidden_dim = cfg.get("gated_hidden_dim", 256)
+        gated_dropout = cfg.get("gated_dropout", 0.1)
 
         model = cls(
             vit_model=vit_model,
@@ -155,6 +165,9 @@ class MiniGPTv2(MiniGPTBase):
             chat_template=chat_template,
             use_grad_checkpoint_llm=use_grad_checkpoint_llm,
             max_context_len=max_context_len,
+            use_gated_sentiment_head=use_gated_sentiment_head,
+            gated_hidden_dim=gated_hidden_dim,
+            gated_dropout=gated_dropout,
         )
 
         ckpt_path = cfg.get("ckpt", "")  # load weights of MiniGPT-4

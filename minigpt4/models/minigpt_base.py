@@ -71,6 +71,62 @@ class Attention(nn.Module):
         return emos_pred
 
 
+class GatedResidualSentimentHead(nn.Module):
+    """用缺失模态想象对 Direct 情感预测做受控残差修正。"""
+
+    def __init__(self, hidden_size, fusion_dim=256, dropout=0.1):
+        super().__init__()
+        self.visible_norm = nn.LayerNorm(hidden_size)
+        self.imagination_norm = nn.LayerNorm(hidden_size)
+
+        # Direct 分支只读取可见模态条件表示，是最终预测的稳定锚点。
+        self.direct_head = nn.Sequential(
+            nn.Linear(hidden_size, fusion_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(fusion_dim, 1),
+        )
+
+        fused_dim = hidden_size * 2
+        # residual 表示缺失模态想象对 Direct 结果提出的修正量。
+        self.residual_head = nn.Sequential(
+            nn.Linear(fused_dim, fusion_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(fusion_dim, 1),
+        )
+        # gate 根据可见信息和想象信息共同判断修正量是否可信。
+        self.gate_head = nn.Sequential(
+            nn.Linear(fused_dim, fusion_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(fusion_dim, 1),
+        )
+
+        # 初始时 residual 为 0、gate 偏保守，避免随机想象破坏 Direct 预测。
+        nn.init.zeros_(self.residual_head[-1].weight)
+        nn.init.zeros_(self.residual_head[-1].bias)
+        nn.init.zeros_(self.gate_head[-1].weight)
+        nn.init.constant_(self.gate_head[-1].bias, -2.0)
+
+    def forward(self, visible_repr, imagination_repr):
+        visible_repr = self.visible_norm(visible_repr)
+        imagination_repr = self.imagination_norm(imagination_repr)
+        fused_repr = torch.cat([visible_repr, imagination_repr], dim=-1)
+
+        direct_pred = self.direct_head(visible_repr).squeeze(-1)
+        residual = self.residual_head(fused_repr).squeeze(-1)
+        gate = torch.sigmoid(self.gate_head(fused_repr).squeeze(-1))
+        final_pred = direct_pred + gate * residual
+
+        return {
+            "direct_pred": direct_pred,
+            "residual": residual,
+            "gate": gate,
+            "final_pred": final_pred,
+        }
+
+
 class MiniGPTBase(BaseModel):
     """
     Base class for MiniGPT-4 and MiniGPT-v2
@@ -95,6 +151,9 @@ class MiniGPTBase(BaseModel):
         lora_target_modules=["q_proj", "v_proj"],
         lora_alpha=16,
         lora_dropout=0.05,
+        use_gated_sentiment_head=False,
+        gated_hidden_dim=256,
+        gated_dropout=0.1,
        
     ):
         super().__init__()
@@ -168,6 +227,16 @@ class MiniGPTBase(BaseModel):
 
         self.audio_proj = nn.Linear(1024, hidden_size)
         self.vision_proj = nn.Linear(1024, hidden_size)
+
+        # 新路线默认关闭，因此旧 YAML、旧 checkpoint 和原论文实验保持原行为。
+        self.use_gated_sentiment_head = use_gated_sentiment_head
+        self.gated_sentiment_head = None
+        if self.use_gated_sentiment_head:
+            self.gated_sentiment_head = GatedResidualSentimentHead(
+                hidden_size=hidden_size,
+                fusion_dim=gated_hidden_dim,
+                dropout=gated_dropout,
+            )
         
 
         # 0: unused, 1: audio missing, 2: vision missing
