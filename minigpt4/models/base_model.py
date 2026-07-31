@@ -195,6 +195,9 @@ class BaseModel(nn.Module):
                 dtype=model_dtype,
                 load_in_4bit=low_resource,
                 device_map={'': low_res_device} if low_resource else None,
+                # 服务器使用本地权重时禁止额外访问 Hugging Face。
+                # 否则 Unsloth 的统计请求可能在网络受限环境等待 120 秒后失败。
+                local_files_only=os.path.isdir(model_path),
             )
 
             if lora_r > 0:
