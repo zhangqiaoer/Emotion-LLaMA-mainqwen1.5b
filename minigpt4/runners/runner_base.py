@@ -562,6 +562,28 @@ class RunnerBase:
                 if isinstance(results, dict):
                     f.write(json.dumps(results, ensure_ascii=False) + "\n")
 
+        # 为逐样本误差分析额外生成一个 split 明确、每次评测覆盖写入的 JSONL。
+        # 旧 results_<job_id>.json 保持不变，避免影响已有结果整理脚本。
+        # test-only 评测完成后，可直接按 sample_id 对齐 Direct 与 SPI 预测。
+        sample_output_file = os.path.join(
+            output_dir, f"sample_results_{split_name}_{self.job_id}.jsonl"
+        )
+        if isinstance(results, list):
+            with open(sample_output_file, "w", encoding="utf-8") as handle:
+                for item in results:
+                    if not isinstance(item, dict):
+                        continue
+                    record = dict(item)
+                    record.setdefault("split", split_name)
+                    handle.write(
+                        json.dumps(record, ensure_ascii=False, cls=MyEncoder) + "\n"
+                    )
+            logging.info(
+                "Saved %d sample-level %s predictions to %s",
+                len(results),
+                split_name,
+                sample_output_file,
+            )
 
         if results is not None:
             return self.task.after_evaluation(

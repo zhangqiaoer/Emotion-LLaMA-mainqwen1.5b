@@ -17,6 +17,24 @@ import numpy as np
 
 from sklearn.metrics import accuracy_score, f1_score
 
+
+def _get_batch_value(values, index, default=None):
+    """把 batch 中的元数据安全转换为可写入 JSON 的 Python 标量。"""
+    if values is None:
+        return default
+    try:
+        value = values[index]
+    except (IndexError, KeyError, TypeError):
+        return default
+
+    if torch.is_tensor(value):
+        value = value.detach().cpu()
+        return value.item() if value.numel() == 1 else value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
 @registry.register_task("mosi_pretrain")
 class MOSIPretrainTask(BaseTask):
     """
@@ -127,10 +145,12 @@ class MOSIPretrainTask(BaseTask):
                     
                     # --- 核心：从生成文本中解析 [Sentiment Score] ---
                     pred_score = 0.0  # 默认值（解析失败时用）
+                    parse_success = False
                     match = re.search(r"\[Sentiment Score\]:\s*(-?\d+\.?\d*)", gen_text)
                     if match:
                         try:
                             pred_score = float(match.group(1))
+                            parse_success = True
                         except ValueError:
                             pred_score = 0.0
 
@@ -138,13 +158,21 @@ class MOSIPretrainTask(BaseTask):
                     gt_score = samples["sentiment"][i].item()
                     head_pred = float(emos_pred_head[i].item()) if hasattr(emos_pred_head[i], 'item') else float(emos_pred_head[i])
 
+                    # 样本标识和缺失模式用于对齐 Direct 与 SPI 的逐样本预测。
+                    # 这些字段只影响评测结果导出，不参与 loss 或模型前向计算。
+                    sample_id = _get_batch_value(samples.get("sample_id"), i)
+                    missing_mode = _get_batch_value(samples.get("missing_mode"), i)
+
                     results.append({
+                        "sample_id": sample_id,
+                        "missing_mode": missing_mode,
                         "loss": loss_val,
                         "generated": gen_text,
                         "gt_text": samples["answer"][i], 
                         "sent_pred": pred_score,           # 从文本解析的分数（主指标）
                         "sent_head_pred": head_pred,        # 回归头分数（仅对比）
-                        "sent_gt": gt_score
+                        "sent_gt": gt_score,
+                        "parse_success": parse_success
                     })
                     
                 return results
