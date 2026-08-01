@@ -49,6 +49,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_desc=0.2,
             gated_lambda_cons=0.2,
             gated_imagination_control="normal",
+            gated_export_oracle_diagnostics=False,
     ):
         # lora_target_modules = ["q_proj", "v_proj"]
         # lora_r=128
@@ -78,6 +79,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_desc=gated_lambda_desc,
             gated_lambda_cons=gated_lambda_cons,
             gated_imagination_control=gated_imagination_control,
+            gated_export_oracle_diagnostics=gated_export_oracle_diagnostics,
         )
 
         #img_f_dim = self.visual_encoder.num_features * 4
@@ -168,6 +170,9 @@ class MiniGPTv2(MiniGPTBase):
         gated_imagination_control = cfg.get(
             "gated_imagination_control", "normal"
         )
+        gated_export_oracle_diagnostics = cfg.get(
+            "gated_export_oracle_diagnostics", False
+        )
 
         model = cls(
             vit_model=vit_model,
@@ -194,6 +199,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_desc=gated_lambda_desc,
             gated_lambda_cons=gated_lambda_cons,
             gated_imagination_control=gated_imagination_control,
+            gated_export_oracle_diagnostics=gated_export_oracle_diagnostics,
         )
 
         # residual-only checkpoint 只包含可训练的残差参数；评测时可先加载

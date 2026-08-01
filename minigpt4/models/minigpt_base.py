@@ -159,6 +159,7 @@ class MiniGPTBase(BaseModel):
         gated_lambda_desc=0.2,
         gated_lambda_cons=0.2,
         gated_imagination_control="normal",
+        gated_export_oracle_diagnostics=False,
        
     ):
         super().__init__()
@@ -242,6 +243,8 @@ class MiniGPTBase(BaseModel):
         self.gated_lambda_cons = gated_lambda_cons
         # 只在生成描述的验证/测试前向中启用，用于判断残差收益是否来自想象内容。
         self.gated_imagination_control = gated_imagination_control
+        # 默认关闭；只在归因评测中导出 GT 描述的正常/打乱配对预测。
+        self.gated_export_oracle_diagnostics = gated_export_oracle_diagnostics
         if self.gated_imagination_control not in {"normal", "zero", "shuffle"}:
             raise ValueError(
                 "gated_imagination_control must be 'normal', 'zero' or 'shuffle', "
@@ -870,6 +873,7 @@ class MiniGPTBase(BaseModel):
         # print(hidden_states.mean(), hidden_states.std())
         total_loss = gen_loss
         gated_outputs = None
+        oracle_shuffled_outputs = None
         sentiment_loss = None
         description_loss = None
         consistency_loss = None
@@ -898,6 +902,17 @@ class MiniGPTBase(BaseModel):
             gated_outputs = self.gated_sentiment_head(
                 visible_repr, imagination_repr
             )
+            if self.gated_export_oracle_diagnostics and not self.training:
+                # 共用同一次 teacher-forcing 隐状态，只打乱 GT 描述表示；
+                # 用于区分生成质量瓶颈和融合头语义利用不足，不参与主指标。
+                shuffled_imagination_repr = imagination_repr
+                if imagination_repr.size(0) > 1:
+                    shuffled_imagination_repr = torch.roll(
+                        imagination_repr, shifts=1, dims=0
+                    )
+                oracle_shuffled_outputs = self.gated_sentiment_head(
+                    visible_repr, shuffled_imagination_repr
+                )
 
             sentiment_per_sample = F.smooth_l1_loss(
                 gated_outputs["final_pred"],
@@ -962,6 +977,8 @@ class MiniGPTBase(BaseModel):
                     "consistency_loss": consistency_loss,
                 }
             )
+        if oracle_shuffled_outputs is not None:
+            result["oracle_shuffled_pred"] = oracle_shuffled_outputs["final_pred"]
         return result
 
     @torch.no_grad()

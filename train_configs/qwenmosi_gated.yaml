@@ -23,6 +23,8 @@ model:
   gated_lambda_cons: 0.2
   # normal 为正式方法；zero/shuffle 仅供想象内容归因评测使用。
   gated_imagination_control: "normal"
+  # 仅诊断时开启，导出 GT 描述正常配对与打乱配对的回归结果。
+  gated_export_oracle_diagnostics: false
 
 datasets:
   mosi_imagination:

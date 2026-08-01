@@ -18,6 +18,7 @@ CONTROLS="${CONTROLS:-normal zero shuffle}"
 CHECKPOINT_KIND="${CHECKPOINT_KIND:-last}"
 SPLIT="${SPLIT:-valid}"
 SKIP_EXISTING="${SKIP_EXISTING:-1}"
+EXPORT_ORACLE_DIAGNOSTICS="${EXPORT_ORACLE_DIAGNOSTICS:-false}"
 
 info() { echo "[$(date '+%F %T')] [INFO] $*"; }
 fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
@@ -76,6 +77,7 @@ for mode in $MODE_ORDER; do
         model.use_grad_checkpoint=False \
         model.gated_training_stage=residual_only \
         model.gated_imagination_control="$control" \
+        model.gated_export_oracle_diagnostics="$EXPORT_ORACLE_DIAGNOSTICS" \
         datasets.mosi_imagination.build_info.missing_mode="$mode" \
         datasets.mosi_imagination.build_info.include_sentiment_in_answer=False \
         "datasets.mosi_imagination.build_info.splits=[train,$SPLIT]" \

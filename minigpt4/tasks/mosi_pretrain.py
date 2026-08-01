@@ -224,6 +224,21 @@ class MOSIPretrainTask(BaseTask):
                                 ],
                             }
                         )
+                        if "oracle_shuffled_pred" in outputs:
+                            # oracle 字段只用于诊断，不替换 generated-description 主指标。
+                            result.update(
+                                {
+                                    "oracle_normal_sent_pred": float(
+                                        emos_pred_head[i].item()
+                                    ),
+                                    "oracle_shuffle_sent_pred": float(
+                                        outputs["oracle_shuffled_pred"][i]
+                                        .detach()
+                                        .cpu()
+                                        .item()
+                                    ),
+                                }
+                            )
                     results.append(result)
                     
                 return results
