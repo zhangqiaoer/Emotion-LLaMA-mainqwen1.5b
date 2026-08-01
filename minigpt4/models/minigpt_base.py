@@ -240,9 +240,14 @@ class MiniGPTBase(BaseModel):
         self.gated_lambda_desc = gated_lambda_desc
         self.gated_lambda_cons = gated_lambda_cons
         if self.use_gated_sentiment_head:
-            if self.gated_training_stage not in {"direct_warmup", "joint"}:
+            if self.gated_training_stage not in {
+                "direct_warmup",
+                "joint",
+                "residual_only",
+            }:
                 raise ValueError(
-                    "gated_training_stage must be 'direct_warmup' or 'joint', "
+                    "gated_training_stage must be 'direct_warmup', 'joint' "
+                    "or 'residual_only', "
                     f"got {self.gated_training_stage!r}"
                 )
             self.gated_sentiment_head = GatedResidualSentimentHead(
@@ -250,16 +255,12 @@ class MiniGPTBase(BaseModel):
                 fusion_dim=gated_hidden_dim,
                 dropout=gated_dropout,
             )
-            if self.gated_training_stage == "direct_warmup":
-                # 第一阶段只训练 Direct 锚点；第二阶段再开放 gate/residual。
-                for parameter in self.gated_sentiment_head.residual_head.parameters():
-                    parameter.requires_grad = False
-                for parameter in self.gated_sentiment_head.gate_head.parameters():
-                    parameter.requires_grad = False
         
 
         # 0: unused, 1: audio missing, 2: vision missing
         self.mask_embed = nn.Embedding(3, hidden_size)
+
+        self.configure_gated_trainable_parameters()
 
 
         #         # === 新增：对比学习投影层 ===
@@ -267,9 +268,33 @@ class MiniGPTBase(BaseModel):
         # self.text_contrast_proj = nn.Linear(hidden_size, 256)
         # self.itc_temp = nn.Parameter(torch.ones([]) * 0.07) # 温度参数
         # self.lambda_itc = 0.1 # 对比损失权重
+    def configure_gated_trainable_parameters(self):
+        """按阶段控制参数，确保 residual-only 的增益可被严格归因。"""
+        if not self.use_gated_sentiment_head:
+            return
 
+        if self.gated_training_stage == "direct_warmup":
+            # warmup 只训练 Direct 锚点，gate/residual 保持初始状态。
+            for parameter in self.gated_sentiment_head.residual_head.parameters():
+                parameter.requires_grad = False
+            for parameter in self.gated_sentiment_head.gate_head.parameters():
+                parameter.requires_grad = False
+            return
 
-
+        if self.gated_training_stage == "residual_only":
+            # 固定 LLM、模态投影、可见表示归一化和 Direct head。
+            # 只允许 imagination norm、gate、residual 学习，避免 Direct
+            # 分支持续训练后被误认为 imagination 带来的提升。
+            for parameter in self.parameters():
+                parameter.requires_grad = False
+            trainable_modules = (
+                self.gated_sentiment_head.imagination_norm,
+                self.gated_sentiment_head.gate_head,
+                self.gated_sentiment_head.residual_head,
+            )
+            for module in trainable_modules:
+                for parameter in module.parameters():
+                    parameter.requires_grad = True
 
     def parse_missing_mode(self, missing_mode):
         MODE_CONFIG = {

@@ -565,8 +565,11 @@ class RunnerBase:
         # 为逐样本误差分析额外生成一个 split 明确、每次评测覆盖写入的 JSONL。
         # 旧 results_<job_id>.json 保持不变，避免影响已有结果整理脚本。
         # test-only 评测完成后，可直接按 sample_id 对齐 Direct 与 SPI 预测。
+        # 把 epoch 写入文件名，保留 validation-best 对应的逐样本结果；
+        # 旧实现每轮覆盖同一文件，训练结束后只能看到 last epoch。
         sample_output_file = os.path.join(
-            output_dir, f"sample_results_{split_name}_{self.job_id}.jsonl"
+            output_dir,
+            f"sample_results_{split_name}_epoch{cur_epoch}_{self.job_id}.jsonl",
         )
         if isinstance(results, list):
             with open(sample_output_file, "w", encoding="utf-8") as handle:

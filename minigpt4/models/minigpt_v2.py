@@ -100,6 +100,10 @@ class MiniGPTv2(MiniGPTBase):
 
         self.chat_template = chat_template
 
+        # MiniGPT-v2 在基类之后还会创建投影层，因此需在所有模块创建完毕后
+        # 再执行一次阶段冻结，保证 residual-only 不会遗漏任何可训练参数。
+        self.configure_gated_trainable_parameters()
+
         if use_grad_checkpoint_llm:
             self.llama_model.gradient_checkpointing_enable()
 

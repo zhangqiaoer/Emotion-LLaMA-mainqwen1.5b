@@ -3,11 +3,13 @@ set -Eeuo pipefail
 
 # MOSI gated residual 两阶段训练：
 #   STAGE=warmup：冻结 gate/residual，先训练可见模态 Direct 锚点；
-#   STAGE=joint：从 warmup 的 validation-best checkpoint 出发，联合训练 gate/residual。
+#   STAGE=joint：旧探索实验，Direct 与 gate/residual 一起更新；
+#   STAGE=residual：固定整个 Direct 路径，只训练 imagination gate/residual。
 #
 # 首次只建议跑 mode6 单种子：
 #   STAGE=warmup GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=joint  GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=residual GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 
 PROJECT_ROOT="${PROJECT_ROOT:-/home/zy/mywork/Emotion-LLaMA-mainqwen}"
 CKPT_ROOT="${CKPT_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints}"
@@ -23,6 +25,7 @@ DRY_RUN="${DRY_RUN:-0}"
 SFT_ROOT="${SFT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b}"
 WARMUP_ROOT="${WARMUP_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-direct-warmup}"
 JOINT_ROOT="${JOINT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-joint}"
+RESIDUAL_ROOT="${RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-only}"
 
 info() { echo "[$(date '+%F %T')] [INFO] $*"; }
 fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
@@ -66,21 +69,35 @@ print(ranked[0][2])
 PY
 }
 
+EXTRA_OPTIONS=()
 case "$STAGE" in
   warmup)
     MODEL_STAGE="direct_warmup"
     ANCHOR_ROOT="$SFT_ROOT"
     RUN_ROOT="$WARMUP_ROOT"
     MAX_EPOCH="${MAX_EPOCH:-8}"
+    INIT_LR="${INIT_LR:-1e-5}"
     ;;
   joint)
     MODEL_STAGE="joint"
     ANCHOR_ROOT="$WARMUP_ROOT"
     RUN_ROOT="$JOINT_ROOT"
     MAX_EPOCH="${MAX_EPOCH:-12}"
+    INIT_LR="${INIT_LR:-1e-5}"
+    ;;
+  residual)
+    MODEL_STAGE="residual_only"
+    ANCHOR_ROOT="$WARMUP_ROOT"
+    RUN_ROOT="$RESIDUAL_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-12}"
+    INIT_LR="${INIT_LR:-5e-5}"
+    EXTRA_OPTIONS=(
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+    )
     ;;
   *)
-    fail "STAGE 只能是 warmup 或 joint，当前值：$STAGE"
+    fail "STAGE 只能是 warmup、joint 或 residual，当前值：$STAGE"
     ;;
 esac
 
@@ -119,9 +136,11 @@ for mode in $MODE_ORDER; do
       --options \
       model.ckpt="$anchor_checkpoint" \
       model.gated_training_stage="$MODEL_STAGE" \
+      "${EXTRA_OPTIONS[@]}" \
       datasets.mosi_imagination.build_info.missing_mode="$mode" \
       datasets.mosi_imagination.build_info.include_sentiment_in_answer=False \
       run.max_epoch="$MAX_EPOCH" \
+      run.init_lr="$INIT_LR" \
       run.seed="$SEED" \
       run.output_dir="$output_dir"
   ) 2>&1 | tee "$log_path"
