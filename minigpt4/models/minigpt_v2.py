@@ -48,6 +48,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_sent=1.0,
             gated_lambda_desc=0.2,
             gated_lambda_cons=0.2,
+            gated_imagination_control="normal",
     ):
         # lora_target_modules = ["q_proj", "v_proj"]
         # lora_r=128
@@ -76,6 +77,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_sent=gated_lambda_sent,
             gated_lambda_desc=gated_lambda_desc,
             gated_lambda_cons=gated_lambda_cons,
+            gated_imagination_control=gated_imagination_control,
         )
 
         #img_f_dim = self.visual_encoder.num_features * 4
@@ -163,6 +165,9 @@ class MiniGPTv2(MiniGPTBase):
         gated_lambda_sent = cfg.get("gated_lambda_sent", 1.0)
         gated_lambda_desc = cfg.get("gated_lambda_desc", 0.2)
         gated_lambda_cons = cfg.get("gated_lambda_cons", 0.2)
+        gated_imagination_control = cfg.get(
+            "gated_imagination_control", "normal"
+        )
 
         model = cls(
             vit_model=vit_model,
@@ -188,12 +193,20 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_sent=gated_lambda_sent,
             gated_lambda_desc=gated_lambda_desc,
             gated_lambda_cons=gated_lambda_cons,
+            gated_imagination_control=gated_imagination_control,
         )
 
-        ckpt_path = cfg.get("ckpt", "")  # load weights of MiniGPT-4
-        if ckpt_path:
-            print("Load Minigpt-4-LLM Checkpoint: {}".format(ckpt_path))
+        # residual-only checkpoint 只包含可训练的残差参数；评测时可先加载
+        # base_ckpt 恢复冻结的 Direct 路径，再加载 ckpt 覆盖残差分支。
+        checkpoint_chain = (
+            ("Base", cfg.get("base_ckpt", "")),
+            ("Minigpt-4-LLM", cfg.get("ckpt", "")),
+        )
+        for checkpoint_name, ckpt_path in checkpoint_chain:
+            if not ckpt_path:
+                continue
+            print("Load {} Checkpoint: {}".format(checkpoint_name, ckpt_path))
             ckpt = torch.load(ckpt_path, map_location="cpu")
-            msg = model.load_state_dict(ckpt['model'], strict=False)
+            model.load_state_dict(ckpt["model"], strict=False)
 
         return model

@@ -21,6 +21,8 @@ model:
   gated_lambda_sent: 1.0
   gated_lambda_desc: 0.2
   gated_lambda_cons: 0.2
+  # normal 为正式方法；zero/shuffle 仅供想象内容归因评测使用。
+  gated_imagination_control: "normal"
 
 datasets:
   mosi_imagination:

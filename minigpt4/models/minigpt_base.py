@@ -158,6 +158,7 @@ class MiniGPTBase(BaseModel):
         gated_lambda_sent=1.0,
         gated_lambda_desc=0.2,
         gated_lambda_cons=0.2,
+        gated_imagination_control="normal",
        
     ):
         super().__init__()
@@ -239,6 +240,13 @@ class MiniGPTBase(BaseModel):
         self.gated_lambda_sent = gated_lambda_sent
         self.gated_lambda_desc = gated_lambda_desc
         self.gated_lambda_cons = gated_lambda_cons
+        # 只在生成描述的验证/测试前向中启用，用于判断残差收益是否来自想象内容。
+        self.gated_imagination_control = gated_imagination_control
+        if self.gated_imagination_control not in {"normal", "zero", "shuffle"}:
+            raise ValueError(
+                "gated_imagination_control must be 'normal', 'zero' or 'shuffle', "
+                f"got {self.gated_imagination_control!r}"
+            )
         if self.use_gated_sentiment_head:
             if self.gated_training_stage not in {
                 "direct_warmup",
@@ -1023,8 +1031,17 @@ class MiniGPTBase(BaseModel):
         imagination_repr = self._masked_mean(
             hidden_states, description_mask
         ).to(head_dtype)
+        if self.gated_imagination_control == "zero":
+            # 置零保留同一个残差头，只移除逐样本想象语义。
+            imagination_repr = torch.zeros_like(imagination_repr)
+        elif self.gated_imagination_control == "shuffle":
+            # 在固定验证批次内循环错配想象表示，破坏样本级语义对应关系。
+            # 最后一个不足两条样本的批次无法错配，因此保持原值并在论文中说明。
+            if imagination_repr.size(0) > 1:
+                imagination_repr = torch.roll(imagination_repr, shifts=1, dims=0)
         gated_outputs = self.gated_sentiment_head(visible_repr, imagination_repr)
         gated_outputs["generated_descriptions"] = descriptions
+        gated_outputs["imagination_control"] = self.gated_imagination_control
         return gated_outputs
 
     def _compute_causal_lm_loss(self, logits, labels, reduction="mean"):

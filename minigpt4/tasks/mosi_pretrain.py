@@ -218,6 +218,10 @@ class MOSIPretrainTask(BaseTask):
                                     .cpu()
                                     .item()
                                 ),
+                                # 明确记录内容归因条件，避免三组结果在整理时混淆。
+                                "imagination_control": gated_predictions[
+                                    "imagination_control"
+                                ],
                             }
                         )
                     results.append(result)
