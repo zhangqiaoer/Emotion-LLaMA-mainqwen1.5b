@@ -6,12 +6,14 @@ set -Eeuo pipefail
 #   STAGE=joint：旧探索实验，Direct 与 gate/residual 一起更新；
 #   STAGE=residual：固定整个 Direct 路径，只训练 imagination gate/residual。
 #   STAGE=residual_cf：在 residual 基础上约束打乱想象退回 Direct。
+#   STAGE=relation：显式建模可见/想象语义关系并监督匹配 gate。
 #
 # 首次只建议跑 mode6 单种子：
 #   STAGE=warmup GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=joint  GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=residual GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=residual_cf GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=relation GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 
 PROJECT_ROOT="${PROJECT_ROOT:-/home/zy/mywork/Emotion-LLaMA-mainqwen}"
 CKPT_ROOT="${CKPT_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints}"
@@ -29,6 +31,7 @@ WARMUP_ROOT="${WARMUP_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-direc
 JOINT_ROOT="${JOINT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-joint}"
 RESIDUAL_ROOT="${RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-only}"
 RESIDUAL_CF_ROOT="${RESIDUAL_CF_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-cf}"
+RELATION_ROOT="${RELATION_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation}"
 
 info() { echo "[$(date '+%F %T')] [INFO] $*"; }
 fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
@@ -109,10 +112,27 @@ case "$STAGE" in
       model.gated_lambda_desc=0.0
       model.gated_lambda_cons=0.0
       model.gated_lambda_cf="${LAMBDA_CF:-0.5}"
+      model.gated_cf_loss_type="${CF_LOSS_TYPE:-smooth_l1}"
+      model.gated_fusion_type=concat
+    )
+    ;;
+  relation)
+    MODEL_STAGE="residual_relation"
+    ANCHOR_ROOT="$WARMUP_ROOT"
+    RUN_ROOT="$RELATION_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-12}"
+    INIT_LR="${INIT_LR:-5e-5}"
+    EXTRA_OPTIONS=(
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf="${LAMBDA_CF:-1.0}"
+      model.gated_lambda_align="${LAMBDA_ALIGN:-0.2}"
+      model.gated_cf_loss_type=l1
+      model.gated_fusion_type=relational
     )
     ;;
   *)
-    fail "STAGE 只能是 warmup、joint、residual 或 residual_cf，当前值：$STAGE"
+    fail "STAGE 只能是 warmup、joint、residual、residual_cf 或 relation，当前值：$STAGE"
     ;;
 esac
 

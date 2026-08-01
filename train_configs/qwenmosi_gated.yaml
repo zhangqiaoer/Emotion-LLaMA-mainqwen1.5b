@@ -23,6 +23,10 @@ model:
   gated_lambda_cons: 0.2
   # 反事实残差约束；默认关闭，仅 residual_cf 阶段显式启用。
   gated_lambda_cf: 0.0
+  # 关系融合与显式配对监督默认关闭，保证旧 checkpoint 行为不变。
+  gated_lambda_align: 0.0
+  gated_cf_loss_type: "smooth_l1"
+  gated_fusion_type: "concat"
   # normal 为正式方法；zero/shuffle 仅供想象内容归因评测使用。
   gated_imagination_control: "normal"
   # 仅诊断时开启，导出 GT 描述正常配对与打乱配对的回归结果。

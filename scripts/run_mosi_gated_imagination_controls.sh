@@ -19,6 +19,8 @@ CHECKPOINT_KIND="${CHECKPOINT_KIND:-last}"
 SPLIT="${SPLIT:-valid}"
 SKIP_EXISTING="${SKIP_EXISTING:-1}"
 EXPORT_ORACLE_DIAGNOSTICS="${EXPORT_ORACLE_DIAGNOSTICS:-false}"
+MODEL_STAGE="${MODEL_STAGE:-residual_only}"
+FUSION_TYPE="${FUSION_TYPE:-concat}"
 
 info() { echo "[$(date '+%F %T')] [INFO] $*"; }
 fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
@@ -75,7 +77,8 @@ for mode in $MODE_ORDER; do
         model.base_ckpt="$warmup_checkpoint" \
         model.ckpt="$residual_checkpoint" \
         model.use_grad_checkpoint=False \
-        model.gated_training_stage=residual_only \
+        model.gated_training_stage="$MODEL_STAGE" \
+        model.gated_fusion_type="$FUSION_TYPE" \
         model.gated_imagination_control="$control" \
         model.gated_export_oracle_diagnostics="$EXPORT_ORACLE_DIAGNOSTICS" \
         datasets.mosi_imagination.build_info.missing_mode="$mode" \

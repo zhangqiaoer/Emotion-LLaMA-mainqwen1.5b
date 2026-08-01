@@ -103,26 +103,86 @@ class GatedResidualSentimentHead(nn.Module):
             nn.Linear(fusion_dim, 1),
         )
 
+        # 关系融合显式比较可见表示与想象表示，避免简单拼接只学习描述分布偏置。
+        self.relation_visible_proj = nn.Sequential(
+            nn.Linear(hidden_size, fusion_dim),
+            nn.GELU(),
+        )
+        self.relation_imagination_proj = nn.Sequential(
+            nn.Linear(hidden_size, fusion_dim),
+            nn.GELU(),
+        )
+        relation_feature_dim = fusion_dim * 4
+        self.relation_residual_head = nn.Sequential(
+            nn.Linear(relation_feature_dim, fusion_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(fusion_dim, 1),
+        )
+        self.relation_gate_head = nn.Sequential(
+            nn.Linear(relation_feature_dim, fusion_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(fusion_dim, 1),
+        )
+
         # 初始时 residual 为 0、gate 偏保守，避免随机想象破坏 Direct 预测。
         nn.init.zeros_(self.residual_head[-1].weight)
         nn.init.zeros_(self.residual_head[-1].bias)
         nn.init.zeros_(self.gate_head[-1].weight)
         nn.init.constant_(self.gate_head[-1].bias, -2.0)
+        nn.init.zeros_(self.relation_residual_head[-1].weight)
+        nn.init.zeros_(self.relation_residual_head[-1].bias)
+        nn.init.zeros_(self.relation_gate_head[-1].weight)
+        nn.init.constant_(self.relation_gate_head[-1].bias, -2.0)
 
-    def forward(self, visible_repr, imagination_repr):
+    def forward(
+        self,
+        visible_repr,
+        imagination_repr,
+        fusion_type="concat",
+        deterministic_direct=False,
+    ):
         visible_repr = self.visible_norm(visible_repr)
         imagination_repr = self.imagination_norm(imagination_repr)
-        fused_repr = torch.cat([visible_repr, imagination_repr], dim=-1)
-
+        # residual 阶段的 Direct 是冻结锚点，必须禁用其 Dropout，确保两次
+        # 反事实前向共享同一个确定性基线。
+        restore_direct_training = deterministic_direct and self.direct_head.training
+        if restore_direct_training:
+            self.direct_head.eval()
         direct_pred = self.direct_head(visible_repr).squeeze(-1)
-        residual = self.residual_head(fused_repr).squeeze(-1)
-        gate = torch.sigmoid(self.gate_head(fused_repr).squeeze(-1))
+        if restore_direct_training:
+            self.direct_head.train()
+
+        if fusion_type == "concat":
+            fused_repr = torch.cat([visible_repr, imagination_repr], dim=-1)
+            residual = self.residual_head(fused_repr).squeeze(-1)
+            gate_logit = self.gate_head(fused_repr).squeeze(-1)
+        elif fusion_type == "relational":
+            visible_relation = self.relation_visible_proj(visible_repr)
+            imagination_relation = self.relation_imagination_proj(imagination_repr)
+            relation_features = torch.cat(
+                [
+                    visible_relation,
+                    imagination_relation,
+                    visible_relation * imagination_relation,
+                    torch.abs(visible_relation - imagination_relation),
+                ],
+                dim=-1,
+            )
+            residual = self.relation_residual_head(relation_features).squeeze(-1)
+            gate_logit = self.relation_gate_head(relation_features).squeeze(-1)
+        else:
+            raise ValueError(f"Unknown gated fusion type: {fusion_type!r}")
+
+        gate = torch.sigmoid(gate_logit)
         final_pred = direct_pred + gate * residual
 
         return {
             "direct_pred": direct_pred,
             "residual": residual,
             "gate": gate,
+            "gate_logit": gate_logit,
             "final_pred": final_pred,
         }
 
@@ -159,6 +219,9 @@ class MiniGPTBase(BaseModel):
         gated_lambda_desc=0.2,
         gated_lambda_cons=0.2,
         gated_lambda_cf=0.0,
+        gated_lambda_align=0.0,
+        gated_cf_loss_type="smooth_l1",
+        gated_fusion_type="concat",
         gated_imagination_control="normal",
         gated_export_oracle_diagnostics=False,
        
@@ -244,6 +307,19 @@ class MiniGPTBase(BaseModel):
         self.gated_lambda_cons = gated_lambda_cons
         # 反事实约束默认关闭，确保旧训练配置与 checkpoint 行为不变。
         self.gated_lambda_cf = gated_lambda_cf
+        self.gated_lambda_align = gated_lambda_align
+        self.gated_cf_loss_type = gated_cf_loss_type
+        self.gated_fusion_type = gated_fusion_type
+        if self.gated_cf_loss_type not in {"smooth_l1", "l1"}:
+            raise ValueError(
+                "gated_cf_loss_type must be 'smooth_l1' or 'l1', "
+                f"got {self.gated_cf_loss_type!r}"
+            )
+        if self.gated_fusion_type not in {"concat", "relational"}:
+            raise ValueError(
+                "gated_fusion_type must be 'concat' or 'relational', "
+                f"got {self.gated_fusion_type!r}"
+            )
         # 只在生成描述的验证/测试前向中启用，用于判断残差收益是否来自想象内容。
         self.gated_imagination_control = gated_imagination_control
         # 默认关闭；只在归因评测中导出 GT 描述的正常/打乱配对预测。
@@ -258,10 +334,11 @@ class MiniGPTBase(BaseModel):
                 "direct_warmup",
                 "joint",
                 "residual_only",
+                "residual_relation",
             }:
                 raise ValueError(
                     "gated_training_stage must be 'direct_warmup', 'joint' "
-                    "or 'residual_only', "
+                    "'residual_only' or 'residual_relation', "
                     f"got {self.gated_training_stage!r}"
                 )
             self.gated_sentiment_head = GatedResidualSentimentHead(
@@ -287,12 +364,31 @@ class MiniGPTBase(BaseModel):
         if not self.use_gated_sentiment_head:
             return
 
+        concat_modules = (
+            self.gated_sentiment_head.gate_head,
+            self.gated_sentiment_head.residual_head,
+        )
+        relation_modules = (
+            self.gated_sentiment_head.relation_visible_proj,
+            self.gated_sentiment_head.relation_imagination_proj,
+            self.gated_sentiment_head.relation_gate_head,
+            self.gated_sentiment_head.relation_residual_head,
+        )
+        # 未选中的融合分支始终冻结，保持旧 concat 实验的参数范围不变。
+        inactive_modules = (
+            relation_modules
+            if self.gated_fusion_type == "concat"
+            else concat_modules
+        )
+        for module in inactive_modules:
+            for parameter in module.parameters():
+                parameter.requires_grad = False
+
         if self.gated_training_stage == "direct_warmup":
             # warmup 只训练 Direct 锚点，gate/residual 保持初始状态。
-            for parameter in self.gated_sentiment_head.residual_head.parameters():
-                parameter.requires_grad = False
-            for parameter in self.gated_sentiment_head.gate_head.parameters():
-                parameter.requires_grad = False
+            for module in concat_modules + relation_modules:
+                for parameter in module.parameters():
+                    parameter.requires_grad = False
             return
 
         if self.gated_training_stage == "residual_only":
@@ -305,6 +401,21 @@ class MiniGPTBase(BaseModel):
                 self.gated_sentiment_head.imagination_norm,
                 self.gated_sentiment_head.gate_head,
                 self.gated_sentiment_head.residual_head,
+            )
+            for module in trainable_modules:
+                for parameter in module.parameters():
+                    parameter.requires_grad = True
+
+        if self.gated_training_stage == "residual_relation":
+            # 关系融合阶段继续冻结 Direct，只训练想象归一化和显式匹配模块。
+            for parameter in self.parameters():
+                parameter.requires_grad = False
+            trainable_modules = (
+                self.gated_sentiment_head.imagination_norm,
+                self.gated_sentiment_head.relation_visible_proj,
+                self.gated_sentiment_head.relation_imagination_proj,
+                self.gated_sentiment_head.relation_gate_head,
+                self.gated_sentiment_head.relation_residual_head,
             )
             for module in trainable_modules:
                 for parameter in module.parameters():
@@ -881,6 +992,7 @@ class MiniGPTBase(BaseModel):
         description_loss = None
         consistency_loss = None
         counterfactual_loss = None
+        alignment_loss = None
 
         if self.use_gated_sentiment_head:
             description_answers = samples.get("description_answer")
@@ -903,12 +1015,19 @@ class MiniGPTBase(BaseModel):
             imagination_repr = self._masked_mean(
                 hidden_states, description_mask
             ).to(head_dtype)
+            deterministic_direct = self.gated_training_stage in {
+                "residual_only",
+                "residual_relation",
+            }
             gated_outputs = self.gated_sentiment_head(
-                visible_repr, imagination_repr
+                visible_repr,
+                imagination_repr,
+                fusion_type=self.gated_fusion_type,
+                deterministic_direct=deterministic_direct,
             )
             if (
                 self.training
-                and self.gated_lambda_cf > 0
+                and (self.gated_lambda_cf > 0 or self.gated_lambda_align > 0)
                 and imagination_repr.size(0) > 1
             ):
                 # 数据加载每轮都会打乱样本；批内循环错配可形成不同负例。
@@ -916,15 +1035,43 @@ class MiniGPTBase(BaseModel):
                 counterfactual_outputs = self.gated_sentiment_head(
                     visible_repr,
                     torch.roll(imagination_repr, shifts=1, dims=0),
+                    fusion_type=self.gated_fusion_type,
+                    deterministic_direct=deterministic_direct,
                 )
-                counterfactual_per_sample = F.smooth_l1_loss(
-                    counterfactual_outputs["final_pred"],
-                    gated_outputs["direct_pred"].detach(),
-                    reduction="none",
-                )
-                counterfactual_loss = self._reduce_sample_loss(
-                    counterfactual_per_sample, reduction
-                )
+                if self.gated_lambda_cf > 0:
+                    counterfactual_correction = (
+                        counterfactual_outputs["final_pred"]
+                        - counterfactual_outputs["direct_pred"].detach()
+                    )
+                    if self.gated_cf_loss_type == "l1":
+                        counterfactual_per_sample = torch.abs(
+                            counterfactual_correction
+                        )
+                    else:
+                        counterfactual_per_sample = F.smooth_l1_loss(
+                            counterfactual_outputs["final_pred"],
+                            counterfactual_outputs["direct_pred"].detach(),
+                            reduction="none",
+                        )
+                    counterfactual_loss = self._reduce_sample_loss(
+                        counterfactual_per_sample, reduction
+                    )
+                if self.gated_lambda_align > 0:
+                    # 直接监督匹配 gate：正确配对为 1，批内错配为 0。
+                    positive_alignment = F.binary_cross_entropy_with_logits(
+                        gated_outputs["gate_logit"],
+                        torch.ones_like(gated_outputs["gate_logit"]),
+                        reduction="none",
+                    )
+                    negative_alignment = F.binary_cross_entropy_with_logits(
+                        counterfactual_outputs["gate_logit"],
+                        torch.zeros_like(counterfactual_outputs["gate_logit"]),
+                        reduction="none",
+                    )
+                    alignment_loss = self._reduce_sample_loss(
+                        0.5 * (positive_alignment + negative_alignment),
+                        reduction,
+                    )
             if self.gated_export_oracle_diagnostics and not self.training:
                 # 共用同一次 teacher-forcing 隐状态，只打乱 GT 描述表示；
                 # 用于区分生成质量瓶颈和融合头语义利用不足，不参与主指标。
@@ -934,7 +1081,10 @@ class MiniGPTBase(BaseModel):
                         imagination_repr, shifts=1, dims=0
                     )
                 oracle_shuffled_outputs = self.gated_sentiment_head(
-                    visible_repr, shuffled_imagination_repr
+                    visible_repr,
+                    shuffled_imagination_repr,
+                    fusion_type=self.gated_fusion_type,
+                    deterministic_direct=deterministic_direct,
                 )
 
             sentiment_per_sample = F.smooth_l1_loss(
@@ -968,6 +1118,11 @@ class MiniGPTBase(BaseModel):
                 total_loss = (
                     total_loss
                     + self.gated_lambda_cf * counterfactual_loss
+                )
+            if alignment_loss is not None:
+                total_loss = (
+                    total_loss
+                    + self.gated_lambda_align * alignment_loss
                 )
             emos_pred = gated_outputs["final_pred"]
 
@@ -1007,6 +1162,8 @@ class MiniGPTBase(BaseModel):
             )
         if counterfactual_loss is not None:
             result["counterfactual_loss"] = counterfactual_loss
+        if alignment_loss is not None:
+            result["alignment_loss"] = alignment_loss
         if oracle_shuffled_outputs is not None:
             result["oracle_shuffled_pred"] = oracle_shuffled_outputs["final_pred"]
         return result
@@ -1086,7 +1243,12 @@ class MiniGPTBase(BaseModel):
             # 最后一个不足两条样本的批次无法错配，因此保持原值并在论文中说明。
             if imagination_repr.size(0) > 1:
                 imagination_repr = torch.roll(imagination_repr, shifts=1, dims=0)
-        gated_outputs = self.gated_sentiment_head(visible_repr, imagination_repr)
+        gated_outputs = self.gated_sentiment_head(
+            visible_repr,
+            imagination_repr,
+            fusion_type=self.gated_fusion_type,
+            deterministic_direct=True,
+        )
         gated_outputs["generated_descriptions"] = descriptions
         gated_outputs["imagination_control"] = self.gated_imagination_control
         return gated_outputs

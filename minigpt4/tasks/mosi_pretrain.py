@@ -51,10 +51,8 @@ class MOSIPretrainTask(BaseTask):
 
     def train_step(self, model, samples):
         outputs = model(samples)
-        # 你之前已经确认用 loss
-        loss = outputs["loss"]
-        #print(outputs["loss"],"", "gen_loss:", outputs["gen_loss"], "emos_loss:", outputs["emos_loss"], "itc_loss:", outputs["itc_loss"])
-        return loss
+        # 返回完整输出，训练循环可分别记录主任务、反事实和匹配监督的量级。
+        return outputs
 
     def _train_inner_loop(
         self,
@@ -97,7 +95,8 @@ class MOSIPretrainTask(BaseTask):
             lr_scheduler.step(cur_epoch=epoch, cur_step=i)
 
             with torch.cuda.amp.autocast(enabled=use_amp):
-                loss = self.train_step(model, samples)
+                outputs = self.train_step(model, samples)
+                loss = outputs["loss"]
 
             if use_amp:
                 scaler.scale(loss).backward()
@@ -113,6 +112,19 @@ class MOSIPretrainTask(BaseTask):
                 optimizer.zero_grad()
 
             metric_logger.update(loss=loss.item())
+            for loss_name in (
+                "sentiment_loss",
+                "description_loss",
+                "consistency_loss",
+                "counterfactual_loss",
+                "alignment_loss",
+            ):
+                component = outputs.get(loss_name)
+                if component is not None:
+                    # reduction=none 时也统一记录 batch 均值，便于比较各损失量级。
+                    metric_logger.update(
+                        **{loss_name: float(component.detach().mean().item())}
+                    )
             metric_logger.update(lr=optimizer.param_groups[0]["lr"])
 
         metric_logger.synchronize_between_processes()
