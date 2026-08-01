@@ -48,6 +48,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_sent=1.0,
             gated_lambda_desc=0.2,
             gated_lambda_cons=0.2,
+            gated_lambda_cf=0.0,
             gated_imagination_control="normal",
             gated_export_oracle_diagnostics=False,
     ):
@@ -78,6 +79,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_sent=gated_lambda_sent,
             gated_lambda_desc=gated_lambda_desc,
             gated_lambda_cons=gated_lambda_cons,
+            gated_lambda_cf=gated_lambda_cf,
             gated_imagination_control=gated_imagination_control,
             gated_export_oracle_diagnostics=gated_export_oracle_diagnostics,
         )
@@ -167,6 +169,7 @@ class MiniGPTv2(MiniGPTBase):
         gated_lambda_sent = cfg.get("gated_lambda_sent", 1.0)
         gated_lambda_desc = cfg.get("gated_lambda_desc", 0.2)
         gated_lambda_cons = cfg.get("gated_lambda_cons", 0.2)
+        gated_lambda_cf = cfg.get("gated_lambda_cf", 0.0)
         gated_imagination_control = cfg.get(
             "gated_imagination_control", "normal"
         )
@@ -198,6 +201,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_sent=gated_lambda_sent,
             gated_lambda_desc=gated_lambda_desc,
             gated_lambda_cons=gated_lambda_cons,
+            gated_lambda_cf=gated_lambda_cf,
             gated_imagination_control=gated_imagination_control,
             gated_export_oracle_diagnostics=gated_export_oracle_diagnostics,
         )

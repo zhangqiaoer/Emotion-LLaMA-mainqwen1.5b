@@ -158,6 +158,7 @@ class MiniGPTBase(BaseModel):
         gated_lambda_sent=1.0,
         gated_lambda_desc=0.2,
         gated_lambda_cons=0.2,
+        gated_lambda_cf=0.0,
         gated_imagination_control="normal",
         gated_export_oracle_diagnostics=False,
        
@@ -241,6 +242,8 @@ class MiniGPTBase(BaseModel):
         self.gated_lambda_sent = gated_lambda_sent
         self.gated_lambda_desc = gated_lambda_desc
         self.gated_lambda_cons = gated_lambda_cons
+        # 反事实约束默认关闭，确保旧训练配置与 checkpoint 行为不变。
+        self.gated_lambda_cf = gated_lambda_cf
         # 只在生成描述的验证/测试前向中启用，用于判断残差收益是否来自想象内容。
         self.gated_imagination_control = gated_imagination_control
         # 默认关闭；只在归因评测中导出 GT 描述的正常/打乱配对预测。
@@ -877,6 +880,7 @@ class MiniGPTBase(BaseModel):
         sentiment_loss = None
         description_loss = None
         consistency_loss = None
+        counterfactual_loss = None
 
         if self.use_gated_sentiment_head:
             description_answers = samples.get("description_answer")
@@ -902,6 +906,25 @@ class MiniGPTBase(BaseModel):
             gated_outputs = self.gated_sentiment_head(
                 visible_repr, imagination_repr
             )
+            if (
+                self.training
+                and self.gated_lambda_cf > 0
+                and imagination_repr.size(0) > 1
+            ):
+                # 数据加载每轮都会打乱样本；批内循环错配可形成不同负例。
+                # 错误想象应退回冻结 Direct，而不是学习另一个情感捷径。
+                counterfactual_outputs = self.gated_sentiment_head(
+                    visible_repr,
+                    torch.roll(imagination_repr, shifts=1, dims=0),
+                )
+                counterfactual_per_sample = F.smooth_l1_loss(
+                    counterfactual_outputs["final_pred"],
+                    gated_outputs["direct_pred"].detach(),
+                    reduction="none",
+                )
+                counterfactual_loss = self._reduce_sample_loss(
+                    counterfactual_per_sample, reduction
+                )
             if self.gated_export_oracle_diagnostics and not self.training:
                 # 共用同一次 teacher-forcing 隐状态，只打乱 GT 描述表示；
                 # 用于区分生成质量瓶颈和融合头语义利用不足，不参与主指标。
@@ -941,6 +964,11 @@ class MiniGPTBase(BaseModel):
                 + self.gated_lambda_desc * description_loss
                 + self.gated_lambda_cons * consistency_loss
             )
+            if counterfactual_loss is not None:
+                total_loss = (
+                    total_loss
+                    + self.gated_lambda_cf * counterfactual_loss
+                )
             emos_pred = gated_outputs["final_pred"]
 
 
@@ -977,6 +1005,8 @@ class MiniGPTBase(BaseModel):
                     "consistency_loss": consistency_loss,
                 }
             )
+        if counterfactual_loss is not None:
+            result["counterfactual_loss"] = counterfactual_loss
         if oracle_shuffled_outputs is not None:
             result["oracle_shuffled_pred"] = oracle_shuffled_outputs["final_pred"]
         return result

@@ -5,11 +5,13 @@ set -Eeuo pipefail
 #   STAGE=warmup：冻结 gate/residual，先训练可见模态 Direct 锚点；
 #   STAGE=joint：旧探索实验，Direct 与 gate/residual 一起更新；
 #   STAGE=residual：固定整个 Direct 路径，只训练 imagination gate/residual。
+#   STAGE=residual_cf：在 residual 基础上约束打乱想象退回 Direct。
 #
 # 首次只建议跑 mode6 单种子：
 #   STAGE=warmup GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=joint  GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=residual GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=residual_cf GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 
 PROJECT_ROOT="${PROJECT_ROOT:-/home/zy/mywork/Emotion-LLaMA-mainqwen}"
 CKPT_ROOT="${CKPT_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints}"
@@ -26,6 +28,7 @@ SFT_ROOT="${SFT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b}"
 WARMUP_ROOT="${WARMUP_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-direct-warmup}"
 JOINT_ROOT="${JOINT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-joint}"
 RESIDUAL_ROOT="${RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-only}"
+RESIDUAL_CF_ROOT="${RESIDUAL_CF_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-cf}"
 
 info() { echo "[$(date '+%F %T')] [INFO] $*"; }
 fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
@@ -96,8 +99,20 @@ case "$STAGE" in
       model.gated_lambda_cons=0.0
     )
     ;;
+  residual_cf)
+    MODEL_STAGE="residual_only"
+    ANCHOR_ROOT="$WARMUP_ROOT"
+    RUN_ROOT="$RESIDUAL_CF_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-12}"
+    INIT_LR="${INIT_LR:-5e-5}"
+    EXTRA_OPTIONS=(
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf="${LAMBDA_CF:-0.5}"
+    )
+    ;;
   *)
-    fail "STAGE 只能是 warmup、joint 或 residual，当前值：$STAGE"
+    fail "STAGE 只能是 warmup、joint、residual 或 residual_cf，当前值：$STAGE"
     ;;
 esac
 
