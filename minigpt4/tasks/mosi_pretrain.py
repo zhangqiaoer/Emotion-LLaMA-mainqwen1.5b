@@ -249,6 +249,18 @@ class MOSIPretrainTask(BaseTask):
                                         .cpu()
                                         .item()
                                     ),
+                                    "oracle_normal_gate": float(
+                                        outputs["oracle_normal_gate"][i]
+                                        .detach()
+                                        .cpu()
+                                        .item()
+                                    ),
+                                    "oracle_shuffle_gate": float(
+                                        outputs["oracle_shuffled_gate"][i]
+                                        .detach()
+                                        .cpu()
+                                        .item()
+                                    ),
                                 }
                             )
                     results.append(result)

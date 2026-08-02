@@ -6,7 +6,9 @@ set -Eeuo pipefail
 #   STAGE=joint：旧探索实验，Direct 与 gate/residual 一起更新；
 #   STAGE=residual：固定整个 Direct 路径，只训练 imagination gate/residual。
 #   STAGE=residual_cf：在 residual 基础上约束打乱想象退回 Direct。
-#   STAGE=relation：显式建模可见/想象语义关系并监督匹配 gate。
+#   STAGE=relation：旧版联合训练关系门控和残差，仅保留用于复现实验。
+#   STAGE=relation_align：先只训练正确/错配想象的关系门控。
+#   STAGE=relation_residual：加载关系门控后，只训练情感残差头。
 #
 # 首次只建议跑 mode6 单种子：
 #   STAGE=warmup GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
@@ -14,6 +16,8 @@ set -Eeuo pipefail
 #   STAGE=residual GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=residual_cf GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=relation GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=relation_align GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=relation_residual GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 
 PROJECT_ROOT="${PROJECT_ROOT:-/home/zy/mywork/Emotion-LLaMA-mainqwen}"
 CKPT_ROOT="${CKPT_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints}"
@@ -32,22 +36,32 @@ JOINT_ROOT="${JOINT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-joint}"
 RESIDUAL_ROOT="${RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-only}"
 RESIDUAL_CF_ROOT="${RESIDUAL_CF_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-cf}"
 RELATION_ROOT="${RELATION_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation}"
+RELATION_ALIGN_ROOT="${RELATION_ALIGN_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-align}"
+RELATION_RESIDUAL_ROOT="${RELATION_RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-residual}"
 
 info() { echo "[$(date '+%F %T')] [INFO] $*"; }
 fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
 
 select_checkpoint() {
-  # 统一依据 validation Corr 选择起始 checkpoint，不接触 test 指标。
-  "$PYTHON_BIN" - "$1" <<'PY'
+  # 情感阶段用 validation Corr 选 best；门控预训练没有情感改变量，改用最后一轮。
+  "$PYTHON_BIN" - "$1" "${2:-best}" <<'PY'
 import glob
 import json
 import os
 import sys
 
 mode_dir = sys.argv[1]
-candidates = glob.glob(os.path.join(mode_dir, "20*", "checkpoint_best.pth"))
+checkpoint_kind = sys.argv[2]
+if checkpoint_kind not in {"best", "last"}:
+    raise SystemExit(f"unknown checkpoint kind: {checkpoint_kind}")
+checkpoint_name = f"checkpoint_{checkpoint_kind}.pth"
+candidates = glob.glob(os.path.join(mode_dir, "20*", checkpoint_name))
 if not candidates:
     raise SystemExit(2)
+
+if checkpoint_kind == "last":
+    print(max(candidates, key=os.path.getmtime))
+    raise SystemExit(0)
 
 ranked = []
 for checkpoint in candidates:
@@ -131,8 +145,38 @@ case "$STAGE" in
       model.gated_fusion_type=relational
     )
     ;;
+  relation_align)
+    MODEL_STAGE="relation_align"
+    ANCHOR_ROOT="$WARMUP_ROOT"
+    RUN_ROOT="$RELATION_ALIGN_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-4}"
+    INIT_LR="${INIT_LR:-5e-5}"
+    EXTRA_OPTIONS=(
+      model.gated_lambda_sent=0.0
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf=0.0
+      model.gated_lambda_align="${LAMBDA_ALIGN:-1.0}"
+      model.gated_fusion_type=relational
+    )
+    ;;
+  relation_residual)
+    MODEL_STAGE="relation_residual"
+    ANCHOR_ROOT="$WARMUP_ROOT"
+    RUN_ROOT="$RELATION_RESIDUAL_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-12}"
+    INIT_LR="${INIT_LR:-5e-5}"
+    EXTRA_OPTIONS=(
+      model.gated_lambda_sent=1.0
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf=0.0
+      model.gated_lambda_align=0.0
+      model.gated_fusion_type=relational
+    )
+    ;;
   *)
-    fail "STAGE 只能是 warmup、joint、residual、residual_cf 或 relation，当前值：$STAGE"
+    fail "未知 STAGE：$STAGE"
     ;;
 esac
 
@@ -144,15 +188,34 @@ for mode in $MODE_ORDER; do
   output_dir="$RUN_ROOT/mode${mode}"
   log_path="$RUN_ROOT/mode${mode}.log"
 
+  completion_checkpoint="checkpoint_best.pth"
+  if [[ "$STAGE" == "relation_align" ]]; then
+    completion_checkpoint="checkpoint_last.pth"
+  fi
   if [[ "$SKIP_EXISTING" == "1" ]] \
-    && find "$output_dir" -type f -name checkpoint_best.pth -print -quit 2>/dev/null \
+    && find "$output_dir" -type f -name "$completion_checkpoint" -print -quit 2>/dev/null \
       | grep -q .; then
-    info "跳过已有 best checkpoint：$STAGE / mode${mode}"
+    info "跳过已有 checkpoint：$STAGE / mode${mode}"
     continue
   fi
 
   anchor_checkpoint="$(select_checkpoint "$ANCHOR_ROOT/mode${mode}")" \
     || fail "找不到起始 checkpoint：$ANCHOR_ROOT/mode${mode}"
+  LOAD_OPTIONS=(model.ckpt="$anchor_checkpoint")
+  if [[ "$STAGE" == "relation_align" ]]; then
+    # 门控阶段只叠加 Direct 锚点，本阶段产生的 checkpoint 只含匹配模块。
+    LOAD_OPTIONS=(model.base_ckpt="$anchor_checkpoint" model.ckpt="")
+  elif [[ "$STAGE" == "relation_residual" ]]; then
+    relation_checkpoint="$(select_checkpoint "$RELATION_ALIGN_ROOT/mode${mode}" last)" \
+      || fail "找不到关系门控 checkpoint：$RELATION_ALIGN_ROOT/mode${mode}"
+    # 残差阶段按 Direct -> 关系门控的顺序恢复参数。
+    LOAD_OPTIONS=(
+      model.base_ckpt="$anchor_checkpoint"
+      model.relation_ckpt="$relation_checkpoint"
+      model.ckpt=""
+    )
+    info "关系门控 checkpoint：$relation_checkpoint"
+  fi
   mkdir -p "$output_dir"
 
   info "阶段：$STAGE；mode：${mode}"
@@ -169,7 +232,7 @@ for mode in $MODE_ORDER; do
       "$PYTHON_BIN" train.py \
       --cfg-path "$CFG_PATH" \
       --options \
-      model.ckpt="$anchor_checkpoint" \
+      "${LOAD_OPTIONS[@]}" \
       model.gated_training_stage="$MODEL_STAGE" \
       "${EXTRA_OPTIONS[@]}" \
       datasets.mosi_imagination.build_info.missing_mode="$mode" \

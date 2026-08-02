@@ -218,10 +218,11 @@ class MiniGPTv2(MiniGPTBase):
             gated_export_oracle_diagnostics=gated_export_oracle_diagnostics,
         )
 
-        # residual-only checkpoint 只包含可训练的残差参数；评测时可先加载
-        # base_ckpt 恢复冻结的 Direct 路径，再加载 ckpt 覆盖残差分支。
+        # 分阶段 checkpoint 只保存当阶段可训练参数。依次恢复 Direct、关系门控，
+        # 最后再加载情感残差，保证三阶段参数都能在训练和评测时完整复原。
         checkpoint_chain = (
             ("Base", cfg.get("base_ckpt", "")),
+            ("Relation", cfg.get("relation_ckpt", "")),
             ("Minigpt-4-LLM", cfg.get("ckpt", "")),
         )
         for checkpoint_name, ckpt_path in checkpoint_chain:

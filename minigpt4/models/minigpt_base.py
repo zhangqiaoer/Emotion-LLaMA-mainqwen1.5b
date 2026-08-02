@@ -335,10 +335,13 @@ class MiniGPTBase(BaseModel):
                 "joint",
                 "residual_only",
                 "residual_relation",
+                "relation_align",
+                "relation_residual",
             }:
                 raise ValueError(
                     "gated_training_stage must be 'direct_warmup', 'joint' "
-                    "'residual_only' or 'residual_relation', "
+                    "'residual_only', 'residual_relation', 'relation_align' "
+                    "or 'relation_residual', "
                     f"got {self.gated_training_stage!r}"
                 )
             self.gated_sentiment_head = GatedResidualSentimentHead(
@@ -420,6 +423,31 @@ class MiniGPTBase(BaseModel):
             for module in trainable_modules:
                 for parameter in module.parameters():
                     parameter.requires_grad = True
+
+        if self.gated_training_stage == "relation_align":
+            # 第一阶段只学习“可见语义—想象语义”是否匹配。残差头保持零初始化，
+            # 避免情感损失和反事实损失在训练开始时把最优解共同推向零残差。
+            for parameter in self.parameters():
+                parameter.requires_grad = False
+            trainable_modules = (
+                self.gated_sentiment_head.imagination_norm,
+                self.gated_sentiment_head.relation_visible_proj,
+                self.gated_sentiment_head.relation_imagination_proj,
+                self.gated_sentiment_head.relation_gate_head,
+            )
+            for module in trainable_modules:
+                for parameter in module.parameters():
+                    parameter.requires_grad = True
+
+        if self.gated_training_stage == "relation_residual":
+            # 第二阶段固定已经学好的关系门控，只让残差头学习情感修正。
+            # 此时错误描述由门控抑制，不再从第一步施加强 L1 约束造成零解。
+            for parameter in self.parameters():
+                parameter.requires_grad = False
+            for parameter in (
+                self.gated_sentiment_head.relation_residual_head.parameters()
+            ):
+                parameter.requires_grad = True
 
     def parse_missing_mode(self, missing_mode):
         MODE_CONFIG = {
@@ -1018,6 +1046,8 @@ class MiniGPTBase(BaseModel):
             deterministic_direct = self.gated_training_stage in {
                 "residual_only",
                 "residual_relation",
+                "relation_align",
+                "relation_residual",
             }
             gated_outputs = self.gated_sentiment_head(
                 visible_repr,
@@ -1166,6 +1196,9 @@ class MiniGPTBase(BaseModel):
             result["alignment_loss"] = alignment_loss
         if oracle_shuffled_outputs is not None:
             result["oracle_shuffled_pred"] = oracle_shuffled_outputs["final_pred"]
+            # 同时导出正确/错配 GT 描述的 gate，直接验证关系门控是否学会配对。
+            result["oracle_normal_gate"] = gated_outputs["gate"]
+            result["oracle_shuffled_gate"] = oracle_shuffled_outputs["gate"]
         return result
 
     @torch.no_grad()
