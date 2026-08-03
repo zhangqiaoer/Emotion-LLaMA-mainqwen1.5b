@@ -54,6 +54,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_fusion_type="concat",
             gated_relation_residual_form="absolute",
             gated_imagination_control="normal",
+            gated_external_description_path="",
             gated_export_oracle_diagnostics=False,
     ):
         # lora_target_modules = ["q_proj", "v_proj"]
@@ -89,6 +90,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_fusion_type=gated_fusion_type,
             gated_relation_residual_form=gated_relation_residual_form,
             gated_imagination_control=gated_imagination_control,
+            gated_external_description_path=gated_external_description_path,
             gated_export_oracle_diagnostics=gated_export_oracle_diagnostics,
         )
 
@@ -187,6 +189,9 @@ class MiniGPTv2(MiniGPTBase):
         gated_imagination_control = cfg.get(
             "gated_imagination_control", "normal"
         )
+        gated_external_description_path = cfg.get(
+            "gated_external_description_path", ""
+        )
         gated_export_oracle_diagnostics = cfg.get(
             "gated_export_oracle_diagnostics", False
         )
@@ -221,6 +226,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_fusion_type=gated_fusion_type,
             gated_relation_residual_form=gated_relation_residual_form,
             gated_imagination_control=gated_imagination_control,
+            gated_external_description_path=gated_external_description_path,
             gated_export_oracle_diagnostics=gated_export_oracle_diagnostics,
         )
 

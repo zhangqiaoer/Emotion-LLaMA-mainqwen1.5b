@@ -25,6 +25,8 @@ EXPORT_ORACLE_DIAGNOSTICS="${EXPORT_ORACLE_DIAGNOSTICS:-false}"
 MODEL_STAGE="${MODEL_STAGE:-residual_only}"
 FUSION_TYPE="${FUSION_TYPE:-concat}"
 RELATION_RESIDUAL_FORM="${RELATION_RESIDUAL_FORM:-absolute}"
+GLOBAL_SHUFFLE_PATH="${GLOBAL_SHUFFLE_PATH:-}"
+OPPOSITE_SHUFFLE_PATH="${OPPOSITE_SHUFFLE_PATH:-}"
 
 info() { echo "[$(date '+%F %T')] [INFO] $*"; }
 fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
@@ -75,9 +77,19 @@ for mode in $MODE_ORDER; do
   fi
   for control in $CONTROLS; do
     case "$control" in
-      normal|zero|shuffle) ;;
+      normal|zero|shuffle|global_shuffle|opposite_shuffle) ;;
       *) fail "未知对照条件：$control" ;;
     esac
+    external_description_path=""
+    if [[ "$control" == "global_shuffle" ]]; then
+      external_description_path="$GLOBAL_SHUFFLE_PATH"
+    elif [[ "$control" == "opposite_shuffle" ]]; then
+      external_description_path="$OPPOSITE_SHUFFLE_PATH"
+    fi
+    if [[ "$control" == "global_shuffle" || "$control" == "opposite_shuffle" ]]; then
+      [[ -f "$external_description_path" ]] \
+        || fail "$control 映射文件不存在：$external_description_path"
+    fi
 
     output_dir="$EVAL_ROOT/$SPLIT/$CHECKPOINT_KIND/$control/mode${mode}"
     log_path="$EVAL_ROOT/_controller_logs/${SPLIT}_${CHECKPOINT_KIND}_${control}_mode${mode}.log"
@@ -107,6 +119,7 @@ for mode in $MODE_ORDER; do
         model.gated_fusion_type="$FUSION_TYPE" \
         model.gated_relation_residual_form="$RELATION_RESIDUAL_FORM" \
         model.gated_imagination_control="$control" \
+        model.gated_external_description_path="$external_description_path" \
         model.gated_export_oracle_diagnostics="$EXPORT_ORACLE_DIAGNOSTICS" \
         datasets.mosi_imagination.build_info.missing_mode="$mode" \
         datasets.mosi_imagination.build_info.include_sentiment_in_answer=False \

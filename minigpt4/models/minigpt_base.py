@@ -1,3 +1,4 @@
+import json
 import logging
 import random
 
@@ -259,6 +260,7 @@ class MiniGPTBase(BaseModel):
         gated_fusion_type="concat",
         gated_relation_residual_form="absolute",
         gated_imagination_control="normal",
+        gated_external_description_path="",
         gated_export_oracle_diagnostics=False,
        
     ):
@@ -364,12 +366,39 @@ class MiniGPTBase(BaseModel):
             )
         # 只在生成描述的验证/测试前向中启用，用于判断残差收益是否来自想象内容。
         self.gated_imagination_control = gated_imagination_control
+        self.gated_external_descriptions = {}
+        if gated_external_description_path:
+            with open(
+                gated_external_description_path, "r", encoding="utf-8"
+            ) as handle:
+                external_payload = json.load(handle)
+            external_mapping = external_payload.get("mapping", external_payload)
+            self.gated_external_descriptions = {
+                str(sample_id): (
+                    value["description"] if isinstance(value, dict) else str(value)
+                )
+                for sample_id, value in external_mapping.items()
+            }
         # 默认关闭；只在归因评测中导出 GT 描述的正常/打乱配对预测。
         self.gated_export_oracle_diagnostics = gated_export_oracle_diagnostics
-        if self.gated_imagination_control not in {"normal", "zero", "shuffle"}:
+        if self.gated_imagination_control not in {
+            "normal",
+            "zero",
+            "shuffle",
+            "global_shuffle",
+            "opposite_shuffle",
+        }:
             raise ValueError(
-                "gated_imagination_control must be 'normal', 'zero' or 'shuffle', "
+                "unknown gated_imagination_control: "
                 f"got {self.gated_imagination_control!r}"
+            )
+        if (
+            self.gated_imagination_control
+            in {"global_shuffle", "opposite_shuffle"}
+            and not self.gated_external_descriptions
+        ):
+            raise ValueError(
+                "global/opposite shuffle requires gated_external_description_path"
             )
         if self.use_gated_sentiment_head:
             if self.gated_training_stage not in {
@@ -1254,6 +1283,24 @@ class MiniGPTBase(BaseModel):
             text.strip() or "[No reliable missing-modality description]"
             for text in generated_descriptions
         ]
+        if self.gated_imagination_control in {
+            "global_shuffle",
+            "opposite_shuffle",
+        }:
+            sample_ids = samples.get("sample_id")
+            if sample_ids is None:
+                raise KeyError("mapped shuffle requires samples['sample_id']")
+            descriptions = []
+            for sample_id in sample_ids:
+                sample_key = str(sample_id)
+                if sample_key not in self.gated_external_descriptions:
+                    raise KeyError(
+                        f"No external description for sample_id={sample_key!r}"
+                    )
+                descriptions.append(
+                    self.gated_external_descriptions[sample_key].strip()
+                    or "[No reliable missing-modality description]"
+                )
         inference_samples = dict(samples)
         inference_samples["answer"] = descriptions
         inference_samples["description_answer"] = descriptions
