@@ -74,8 +74,20 @@ class Attention(nn.Module):
 class GatedResidualSentimentHead(nn.Module):
     """用缺失模态想象对 Direct 情感预测做受控残差修正。"""
 
-    def __init__(self, hidden_size, fusion_dim=256, dropout=0.1):
+    def __init__(
+        self,
+        hidden_size,
+        fusion_dim=256,
+        dropout=0.1,
+        relation_residual_form="absolute",
+    ):
         super().__init__()
+        if relation_residual_form not in {"absolute", "difference"}:
+            raise ValueError(
+                "relation_residual_form must be 'absolute' or 'difference', "
+                f"got {relation_residual_form!r}"
+            )
+        self.relation_residual_form = relation_residual_form
         self.visible_norm = nn.LayerNorm(hidden_size)
         self.imagination_norm = nn.LayerNorm(hidden_size)
 
@@ -143,6 +155,7 @@ class GatedResidualSentimentHead(nn.Module):
         fusion_type="concat",
         deterministic_direct=False,
     ):
+        raw_imagination_repr = imagination_repr
         visible_repr = self.visible_norm(visible_repr)
         imagination_repr = self.imagination_norm(imagination_repr)
         # residual 阶段的 Direct 是冻结锚点，必须禁用其 Dropout，确保两次
@@ -171,6 +184,28 @@ class GatedResidualSentimentHead(nn.Module):
                 dim=-1,
             )
             residual = self.relation_residual_head(relation_features).squeeze(-1)
+            if self.relation_residual_form == "difference":
+                # 内容差分残差减去同一可见表示在“无想象”条件下的输出。
+                # 因而任何只依赖可见模态或全局偏置的修正都会严格抵消。
+                zero_imagination_repr = self.imagination_norm(
+                    torch.zeros_like(raw_imagination_repr)
+                )
+                zero_imagination_relation = self.relation_imagination_proj(
+                    zero_imagination_repr
+                )
+                zero_relation_features = torch.cat(
+                    [
+                        visible_relation,
+                        zero_imagination_relation,
+                        visible_relation * zero_imagination_relation,
+                        torch.abs(visible_relation - zero_imagination_relation),
+                    ],
+                    dim=-1,
+                )
+                zero_residual = self.relation_residual_head(
+                    zero_relation_features
+                ).squeeze(-1)
+                residual = residual - zero_residual
             gate_logit = self.relation_gate_head(relation_features).squeeze(-1)
         else:
             raise ValueError(f"Unknown gated fusion type: {fusion_type!r}")
@@ -222,6 +257,7 @@ class MiniGPTBase(BaseModel):
         gated_lambda_align=0.0,
         gated_cf_loss_type="smooth_l1",
         gated_fusion_type="concat",
+        gated_relation_residual_form="absolute",
         gated_imagination_control="normal",
         gated_export_oracle_diagnostics=False,
        
@@ -310,6 +346,7 @@ class MiniGPTBase(BaseModel):
         self.gated_lambda_align = gated_lambda_align
         self.gated_cf_loss_type = gated_cf_loss_type
         self.gated_fusion_type = gated_fusion_type
+        self.gated_relation_residual_form = gated_relation_residual_form
         if self.gated_cf_loss_type not in {"smooth_l1", "l1"}:
             raise ValueError(
                 "gated_cf_loss_type must be 'smooth_l1' or 'l1', "
@@ -319,6 +356,11 @@ class MiniGPTBase(BaseModel):
             raise ValueError(
                 "gated_fusion_type must be 'concat' or 'relational', "
                 f"got {self.gated_fusion_type!r}"
+            )
+        if self.gated_relation_residual_form not in {"absolute", "difference"}:
+            raise ValueError(
+                "gated_relation_residual_form must be 'absolute' or 'difference', "
+                f"got {self.gated_relation_residual_form!r}"
             )
         # 只在生成描述的验证/测试前向中启用，用于判断残差收益是否来自想象内容。
         self.gated_imagination_control = gated_imagination_control
@@ -348,6 +390,7 @@ class MiniGPTBase(BaseModel):
                 hidden_size=hidden_size,
                 fusion_dim=gated_hidden_dim,
                 dropout=gated_dropout,
+                relation_residual_form=gated_relation_residual_form,
             )
         
 

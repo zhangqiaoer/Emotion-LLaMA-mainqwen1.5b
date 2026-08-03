@@ -52,6 +52,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_align=0.0,
             gated_cf_loss_type="smooth_l1",
             gated_fusion_type="concat",
+            gated_relation_residual_form="absolute",
             gated_imagination_control="normal",
             gated_export_oracle_diagnostics=False,
     ):
@@ -86,6 +87,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_align=gated_lambda_align,
             gated_cf_loss_type=gated_cf_loss_type,
             gated_fusion_type=gated_fusion_type,
+            gated_relation_residual_form=gated_relation_residual_form,
             gated_imagination_control=gated_imagination_control,
             gated_export_oracle_diagnostics=gated_export_oracle_diagnostics,
         )
@@ -179,6 +181,9 @@ class MiniGPTv2(MiniGPTBase):
         gated_lambda_align = cfg.get("gated_lambda_align", 0.0)
         gated_cf_loss_type = cfg.get("gated_cf_loss_type", "smooth_l1")
         gated_fusion_type = cfg.get("gated_fusion_type", "concat")
+        gated_relation_residual_form = cfg.get(
+            "gated_relation_residual_form", "absolute"
+        )
         gated_imagination_control = cfg.get(
             "gated_imagination_control", "normal"
         )
@@ -214,6 +219,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_lambda_align=gated_lambda_align,
             gated_cf_loss_type=gated_cf_loss_type,
             gated_fusion_type=gated_fusion_type,
+            gated_relation_residual_form=gated_relation_residual_form,
             gated_imagination_control=gated_imagination_control,
             gated_export_oracle_diagnostics=gated_export_oracle_diagnostics,
         )
