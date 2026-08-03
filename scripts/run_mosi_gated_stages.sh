@@ -9,6 +9,7 @@ set -Eeuo pipefail
 #   STAGE=relation：旧版联合训练关系门控和残差，仅保留用于复现实验。
 #   STAGE=relation_align：先只训练正确/错配想象的关系门控。
 #   STAGE=relation_residual：加载关系门控后，只训练情感残差头。
+#   STAGE=relation_cf：从非零残差 best 出发，用弱反事实约束抑制错配修正。
 #
 # 首次只建议跑 mode6 单种子：
 #   STAGE=warmup GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
@@ -18,6 +19,7 @@ set -Eeuo pipefail
 #   STAGE=relation GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=relation_align GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=relation_residual GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=relation_cf GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 
 PROJECT_ROOT="${PROJECT_ROOT:-/home/zy/mywork/Emotion-LLaMA-mainqwen}"
 CKPT_ROOT="${CKPT_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints}"
@@ -38,6 +40,7 @@ RESIDUAL_CF_ROOT="${RESIDUAL_CF_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-g
 RELATION_ROOT="${RELATION_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation}"
 RELATION_ALIGN_ROOT="${RELATION_ALIGN_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-align}"
 RELATION_RESIDUAL_ROOT="${RELATION_RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-residual}"
+RELATION_CF_ROOT="${RELATION_CF_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-cf}"
 
 info() { echo "[$(date '+%F %T')] [INFO] $*"; }
 fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
@@ -175,6 +178,22 @@ case "$STAGE" in
       model.gated_fusion_type=relational
     )
     ;;
+  relation_cf)
+    MODEL_STAGE="relation_residual"
+    ANCHOR_ROOT="$WARMUP_ROOT"
+    RUN_ROOT="$RELATION_CF_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-6}"
+    INIT_LR="${INIT_LR:-1e-5}"
+    EXTRA_OPTIONS=(
+      model.gated_lambda_sent=1.0
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf="${LAMBDA_CF:-0.2}"
+      model.gated_lambda_align=0.0
+      model.gated_cf_loss_type=smooth_l1
+      model.gated_fusion_type=relational
+    )
+    ;;
   *)
     fail "未知 STAGE：$STAGE"
     ;;
@@ -205,7 +224,7 @@ for mode in $MODE_ORDER; do
   if [[ "$STAGE" == "relation_align" ]]; then
     # 门控阶段只叠加 Direct 锚点，本阶段产生的 checkpoint 只含匹配模块。
     LOAD_OPTIONS=(model.base_ckpt="$anchor_checkpoint" model.ckpt="")
-  elif [[ "$STAGE" == "relation_residual" ]]; then
+  elif [[ "$STAGE" == "relation_residual" || "$STAGE" == "relation_cf" ]]; then
     relation_checkpoint="$(select_checkpoint "$RELATION_ALIGN_ROOT/mode${mode}" last)" \
       || fail "找不到关系门控 checkpoint：$RELATION_ALIGN_ROOT/mode${mode}"
     # 残差阶段按 Direct -> 关系门控的顺序恢复参数。
@@ -215,6 +234,17 @@ for mode in $MODE_ORDER; do
       model.ckpt=""
     )
     info "关系门控 checkpoint：$relation_checkpoint"
+    if [[ "$STAGE" == "relation_cf" ]]; then
+      residual_checkpoint="$(select_checkpoint "$RELATION_RESIDUAL_ROOT/mode${mode}")" \
+        || fail "找不到非零残差 checkpoint：$RELATION_RESIDUAL_ROOT/mode${mode}"
+      # 弱反事实阶段必须从已经学好的非零残差开始，避免重新落入零解。
+      LOAD_OPTIONS=(
+        model.base_ckpt="$anchor_checkpoint"
+        model.relation_ckpt="$relation_checkpoint"
+        model.ckpt="$residual_checkpoint"
+      )
+      info "非零残差 checkpoint：$residual_checkpoint"
+    fi
   fi
   mkdir -p "$output_dir"
 
