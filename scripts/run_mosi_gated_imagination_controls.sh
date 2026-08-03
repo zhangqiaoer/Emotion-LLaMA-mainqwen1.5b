@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# 对同一个 residual-only checkpoint 做三种只推理对照：
+# 对同一个残差 checkpoint 做三种只推理对照：
 # normal 使用正确想象，zero 移除想象内容，shuffle 在批内错配想象内容。
 # 三组共享模型参数、生成结果顺序和测试样本，唯一变量是 imagination 表示。
+# relation_residual 会额外按 Direct -> Relation -> Residual 顺序恢复三段参数。
 
 PROJECT_ROOT="${PROJECT_ROOT:-/home/zy/mywork/Emotion-LLaMA-mainqwen}"
 CKPT_ROOT="${CKPT_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints}"
@@ -11,6 +12,7 @@ PYTHON_BIN="${PYTHON_BIN:-/home/zy/anaconda3/envs/qwensth/bin/python}"
 CFG_PATH="${CFG_PATH:-$PROJECT_ROOT/train_configs/qwenmosi_gated.yaml}"
 RESIDUAL_ROOT="${RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-only}"
 WARMUP_ROOT="${WARMUP_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-direct-warmup}"
+RELATION_ALIGN_ROOT="${RELATION_ALIGN_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-align}"
 EVAL_ROOT="${EVAL_ROOT:-$CKPT_ROOT/gated_imagination_controls}"
 GPU_ID="${GPU_ID:-3}"
 MODE_ORDER="${MODE_ORDER:-6}"
@@ -18,6 +20,7 @@ CONTROLS="${CONTROLS:-normal zero shuffle}"
 CHECKPOINT_KIND="${CHECKPOINT_KIND:-last}"
 SPLIT="${SPLIT:-valid}"
 SKIP_EXISTING="${SKIP_EXISTING:-1}"
+DRY_RUN="${DRY_RUN:-0}"
 EXPORT_ORACLE_DIAGNOSTICS="${EXPORT_ORACLE_DIAGNOSTICS:-false}"
 MODEL_STAGE="${MODEL_STAGE:-residual_only}"
 FUSION_TYPE="${FUSION_TYPE:-concat}"
@@ -45,13 +48,30 @@ mkdir -p "$EVAL_ROOT/_controller_logs"
 
 for mode in $MODE_ORDER; do
   residual_checkpoint="$(select_checkpoint "$RESIDUAL_ROOT/mode${mode}")" \
-    || fail "找不到 residual-only checkpoint：$RESIDUAL_ROOT/mode${mode}"
+    || fail "找不到 residual checkpoint：$RESIDUAL_ROOT/mode${mode}"
   # warmup 始终使用 validation Corr 选出的 best，作为三组共同的冻结 Direct 锚点。
   old_checkpoint_kind="$CHECKPOINT_KIND"
   CHECKPOINT_KIND=best
   warmup_checkpoint="$(select_checkpoint "$WARMUP_ROOT/mode${mode}")" \
     || fail "找不到 warmup checkpoint：$WARMUP_ROOT/mode${mode}"
   CHECKPOINT_KIND="$old_checkpoint_kind"
+  LOAD_OPTIONS=(
+    model.base_ckpt="$warmup_checkpoint"
+    model.ckpt="$residual_checkpoint"
+  )
+  relation_checkpoint=""
+  if [[ "$MODEL_STAGE" == "relation_residual" ]]; then
+    # 关系门控预训练按约定使用最后一轮；情感残差仍由 CHECKPOINT_KIND 控制。
+    CHECKPOINT_KIND=last
+    relation_checkpoint="$(select_checkpoint "$RELATION_ALIGN_ROOT/mode${mode}")" \
+      || fail "找不到 relation-align checkpoint：$RELATION_ALIGN_ROOT/mode${mode}"
+    CHECKPOINT_KIND="$old_checkpoint_kind"
+    LOAD_OPTIONS=(
+      model.base_ckpt="$warmup_checkpoint"
+      model.relation_ckpt="$relation_checkpoint"
+      model.ckpt="$residual_checkpoint"
+    )
+  fi
   for control in $CONTROLS; do
     case "$control" in
       normal|zero|shuffle) ;;
@@ -68,14 +88,19 @@ for mode in $MODE_ORDER; do
 
     info "开始：$SPLIT / $CHECKPOINT_KIND / $control / mode${mode}"
     info "Direct 锚点：$warmup_checkpoint"
+    if [[ -n "$relation_checkpoint" ]]; then
+      info "Relation 门控：$relation_checkpoint"
+    fi
     info "Residual 参数：$residual_checkpoint"
+    if [[ "$DRY_RUN" == "1" ]]; then
+      continue
+    fi
     (
       cd "$PROJECT_ROOT"
       CUDA_VISIBLE_DEVICES="$GPU_ID" PYTHONNOUSERSITE=1 "$PYTHON_BIN" train.py \
         --cfg-path "$CFG_PATH" \
         --options \
-        model.base_ckpt="$warmup_checkpoint" \
-        model.ckpt="$residual_checkpoint" \
+        "${LOAD_OPTIONS[@]}" \
         model.use_grad_checkpoint=False \
         model.gated_training_stage="$MODEL_STAGE" \
         model.gated_fusion_type="$FUSION_TYPE" \
