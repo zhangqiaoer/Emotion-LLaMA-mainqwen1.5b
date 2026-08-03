@@ -348,7 +348,9 @@ class MOSIPretrainTask(BaseTask):
                 "BLEU": round(float(bleu), 4),
                 "ROUGE": round(float(rouge), 4),
                 "BERTScore": round(float(bertscore), 4),
-                "agg_metrics": round(float(corr), 4) # 也可以用 -mae，看你倾向哪个指标
+                # 日志展示指标可保留四位小数，但模型选择必须使用完整精度；
+                # 否则相邻 epoch 会因同为 0.8515 被错误判定为没有提升。
+                "agg_metrics": float(corr)
             }
 
             logging.info(f"[{split_name}] Epoch {epoch} Results: {eval_results}")
