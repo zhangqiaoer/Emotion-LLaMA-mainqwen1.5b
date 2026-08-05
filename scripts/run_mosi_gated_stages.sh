@@ -11,6 +11,7 @@ set -Eeuo pipefail
 #   STAGE=relation_residual：加载关系门控后，只训练情感残差头。
 #   STAGE=relation_cf：从非零残差 best 出发，用弱反事实约束抑制错配修正。
 #   STAGE=relation_delta：用 r(v,z)-r(v,0) 强制残差依赖想象内容。
+#   STAGE=relation_delta_cf：从 Delta best 出发，用弱反事实约束增强内容敏感性。
 #
 # 首次只建议跑 mode6 单种子：
 #   STAGE=warmup GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
@@ -22,6 +23,7 @@ set -Eeuo pipefail
 #   STAGE=relation_residual GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=relation_cf GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=relation_delta GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=relation_delta_cf GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 
 PROJECT_ROOT="${PROJECT_ROOT:-/home/zy/mywork/Emotion-LLaMA-mainqwen}"
 CKPT_ROOT="${CKPT_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints}"
@@ -44,6 +46,7 @@ RELATION_ALIGN_ROOT="${RELATION_ALIGN_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen
 RELATION_RESIDUAL_ROOT="${RELATION_RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-residual}"
 RELATION_CF_ROOT="${RELATION_CF_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-cf}"
 RELATION_DELTA_ROOT="${RELATION_DELTA_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-delta}"
+RELATION_DELTA_CF_ROOT="${RELATION_DELTA_CF_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-delta-cf}"
 
 info() { echo "[$(date '+%F %T')] [INFO] $*"; }
 fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
@@ -213,6 +216,23 @@ case "$STAGE" in
       model.gated_relation_residual_form=difference
     )
     ;;
+  relation_delta_cf)
+    MODEL_STAGE="relation_residual"
+    ANCHOR_ROOT="$WARMUP_ROOT"
+    RUN_ROOT="$RELATION_DELTA_CF_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-6}"
+    INIT_LR="${INIT_LR:-1e-5}"
+    EXTRA_OPTIONS=(
+      model.gated_lambda_sent=1.0
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf="${LAMBDA_CF:-0.1}"
+      model.gated_lambda_align=0.0
+      model.gated_cf_loss_type=smooth_l1
+      model.gated_fusion_type=relational
+      model.gated_relation_residual_form=difference
+    )
+    ;;
   *)
     fail "未知 STAGE：$STAGE"
     ;;
@@ -245,7 +265,8 @@ for mode in $MODE_ORDER; do
     LOAD_OPTIONS=(model.base_ckpt="$anchor_checkpoint" model.ckpt="")
   elif [[ "$STAGE" == "relation_residual" \
     || "$STAGE" == "relation_cf" \
-    || "$STAGE" == "relation_delta" ]]; then
+    || "$STAGE" == "relation_delta" \
+    || "$STAGE" == "relation_delta_cf" ]]; then
     relation_checkpoint="$(select_checkpoint "$RELATION_ALIGN_ROOT/mode${mode}" last)" \
       || fail "找不到关系门控 checkpoint：$RELATION_ALIGN_ROOT/mode${mode}"
     # 残差阶段按 Direct -> 关系门控的顺序恢复参数。
@@ -265,6 +286,17 @@ for mode in $MODE_ORDER; do
         model.ckpt="$residual_checkpoint"
       )
       info "非零残差 checkpoint：$residual_checkpoint"
+    elif [[ "$STAGE" == "relation_delta_cf" ]]; then
+      delta_checkpoint="$(select_checkpoint "$RELATION_DELTA_ROOT/mode${mode}")" \
+        || fail "找不到内容差分残差 checkpoint：$RELATION_DELTA_ROOT/mode${mode}"
+      # 从已学会非零修正的 Delta 权重继续训练，仅用弱反事实项
+      # 把错配描述的修正拉回 Direct，避免从零初始化重新坍缩。
+      LOAD_OPTIONS=(
+        model.base_ckpt="$anchor_checkpoint"
+        model.relation_ckpt="$relation_checkpoint"
+        model.ckpt="$delta_checkpoint"
+      )
+      info "内容差分残差 checkpoint：$delta_checkpoint"
     fi
   fi
   mkdir -p "$output_dir"
