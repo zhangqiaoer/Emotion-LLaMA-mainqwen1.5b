@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# MOSI gated residual 两阶段训练：
+# MOSI 回归探针与 gated residual 分阶段训练：
+#   STAGE=probe_sft：冻结 SFT-SPI 骨干，只训练同结构情感回归头；
+#   STAGE=probe_tgrf：冻结 TGRF 骨干，只训练同结构情感回归头；
 #   STAGE=warmup：冻结 gate/residual，先训练可见模态 Direct 锚点；
 #   STAGE=joint：旧探索实验，Direct 与 gate/residual 一起更新；
 #   STAGE=residual：固定整个 Direct 路径，只训练 imagination gate/residual。
@@ -14,6 +16,8 @@ set -Eeuo pipefail
 #   STAGE=relation_delta_cf：从 Delta best 出发，用弱反事实约束增强内容敏感性。
 #
 # 首次只建议跑 mode6 单种子：
+#   STAGE=probe_sft GPU_ID=2 MODE_ORDER="6 2 3" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=probe_tgrf GPU_ID=3 MODE_ORDER="6 2 3" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=warmup GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=joint  GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=residual GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
@@ -37,6 +41,9 @@ SKIP_EXISTING="${SKIP_EXISTING:-1}"
 DRY_RUN="${DRY_RUN:-0}"
 
 SFT_ROOT="${SFT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b}"
+TGRF_ROOT="${TGRF_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-v2grpo}"
+SFT_PROBE_ROOT="${SFT_PROBE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-probe-sft}"
+TGRF_PROBE_ROOT="${TGRF_PROBE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-probe-tgrf}"
 WARMUP_ROOT="${WARMUP_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-direct-warmup}"
 JOINT_ROOT="${JOINT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-joint}"
 RESIDUAL_ROOT="${RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-only}"
@@ -100,6 +107,36 @@ PY
 
 EXTRA_OPTIONS=()
 case "$STAGE" in
+  probe_sft)
+    MODEL_STAGE="regression_probe"
+    ANCHOR_ROOT="$SFT_ROOT"
+    RUN_ROOT="$SFT_PROBE_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-20}"
+    INIT_LR="${INIT_LR:-1e-4}"
+    # 两组探针只允许起始骨干不同；损失、回归头和优化参数完全一致。
+    EXTRA_OPTIONS=(
+      model.gated_lambda_sent=1.0
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf=0.0
+      model.gated_lambda_align=0.0
+    )
+    ;;
+  probe_tgrf)
+    MODEL_STAGE="regression_probe"
+    ANCHOR_ROOT="$TGRF_ROOT"
+    RUN_ROOT="$TGRF_PROBE_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-20}"
+    INIT_LR="${INIT_LR:-1e-4}"
+    # TGRF 探针沿用与 SFT 探针完全相同的训练设置，保证可比性。
+    EXTRA_OPTIONS=(
+      model.gated_lambda_sent=1.0
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf=0.0
+      model.gated_lambda_align=0.0
+    )
+    ;;
   warmup)
     MODEL_STAGE="direct_warmup"
     ANCHOR_ROOT="$SFT_ROOT"

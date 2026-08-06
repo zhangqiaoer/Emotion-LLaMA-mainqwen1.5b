@@ -402,6 +402,7 @@ class MiniGPTBase(BaseModel):
             )
         if self.use_gated_sentiment_head:
             if self.gated_training_stage not in {
+                "regression_probe",
                 "direct_warmup",
                 "joint",
                 "residual_only",
@@ -410,7 +411,8 @@ class MiniGPTBase(BaseModel):
                 "relation_residual",
             }:
                 raise ValueError(
-                    "gated_training_stage must be 'direct_warmup', 'joint' "
+                    "gated_training_stage must be 'regression_probe', "
+                    "'direct_warmup', 'joint' "
                     "'residual_only', 'residual_relation', 'relation_align' "
                     "or 'relation_residual', "
                     f"got {self.gated_training_stage!r}"
@@ -458,6 +460,21 @@ class MiniGPTBase(BaseModel):
         for module in inactive_modules:
             for parameter in module.parameters():
                 parameter.requires_grad = False
+
+        if self.gated_training_stage == "regression_probe":
+            # 线性探针只训练可见表示归一化层和情感回归头。其余骨干、
+            # LoRA、模态投影及想象融合分支全部冻结，从而把 SFT 与 TGRF
+            # 的差异严格归因于进入回归头之前已经学到的共享表示。
+            for parameter in self.parameters():
+                parameter.requires_grad = False
+            trainable_modules = (
+                self.gated_sentiment_head.visible_norm,
+                self.gated_sentiment_head.direct_head,
+            )
+            for module in trainable_modules:
+                for parameter in module.parameters():
+                    parameter.requires_grad = True
+            return
 
         if self.gated_training_stage == "direct_warmup":
             # warmup 只训练 Direct 锚点，gate/residual 保持初始状态。
