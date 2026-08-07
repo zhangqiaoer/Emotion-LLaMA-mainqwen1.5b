@@ -4,6 +4,10 @@ set -Eeuo pipefail
 # MOSI 回归探针与 gated residual 分阶段训练：
 #   STAGE=probe_sft：冻结 SFT-SPI 骨干，只训练同结构情感回归头；
 #   STAGE=probe_tgrf：冻结 TGRF 骨干，只训练同结构情感回归头；
+#   STAGE=finetune_direct：从 Direct 权重充分微调标准情感回归路径；
+#   STAGE=finetune_sft：从 SPI-SFT 权重做完全相同的回归微调；
+#   STAGE=finetune_tgrf：从 TGRF 权重做完全相同的回归微调；
+#   STAGE=finetune_tgrf_mtl：在 TGRF 回归微调中保留描述辅助监督；
 #   STAGE=warmup：冻结 gate/residual，先训练可见模态 Direct 锚点；
 #   STAGE=joint：旧探索实验，Direct 与 gate/residual 一起更新；
 #   STAGE=residual：固定整个 Direct 路径，只训练 imagination gate/residual。
@@ -18,6 +22,10 @@ set -Eeuo pipefail
 # 首次只建议跑 mode6 单种子：
 #   STAGE=probe_sft GPU_ID=2 MODE_ORDER="6 2 3" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=probe_tgrf GPU_ID=3 MODE_ORDER="6 2 3" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=finetune_direct GPU_ID=0 MODE_ORDER="6 2 3" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=finetune_sft GPU_ID=1 MODE_ORDER="6 2 3" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=finetune_tgrf GPU_ID=2 MODE_ORDER="6 2 3" bash scripts/run_mosi_gated_stages.sh
+#   STAGE=finetune_tgrf_mtl GPU_ID=3 MODE_ORDER="6 2 3" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=warmup GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=joint  GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
 #   STAGE=residual GPU_ID=3 MODE_ORDER="6" bash scripts/run_mosi_gated_stages.sh
@@ -40,10 +48,15 @@ SEED="${SEED:-42}"
 SKIP_EXISTING="${SKIP_EXISTING:-1}"
 DRY_RUN="${DRY_RUN:-0}"
 
+DIRECT_ROOT="${DIRECT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-direct}"
 SFT_ROOT="${SFT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b}"
 TGRF_ROOT="${TGRF_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-v2grpo}"
 SFT_PROBE_ROOT="${SFT_PROBE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-probe-sft}"
 TGRF_PROBE_ROOT="${TGRF_PROBE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-probe-tgrf}"
+DIRECT_FINETUNE_ROOT="${DIRECT_FINETUNE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-ft-direct}"
+SFT_FINETUNE_ROOT="${SFT_FINETUNE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-ft-sft}"
+TGRF_FINETUNE_ROOT="${TGRF_FINETUNE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-ft-tgrf}"
+TGRF_MTL_FINETUNE_ROOT="${TGRF_MTL_FINETUNE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-ft-tgrf-mtl}"
 WARMUP_ROOT="${WARMUP_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-direct-warmup}"
 JOINT_ROOT="${JOINT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-joint}"
 RESIDUAL_ROOT="${RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-only}"
@@ -107,6 +120,66 @@ PY
 
 EXTRA_OPTIONS=()
 case "$STAGE" in
+  finetune_direct)
+    MODEL_STAGE="direct_warmup"
+    ANCHOR_ROOT="$DIRECT_ROOT"
+    RUN_ROOT="$DIRECT_FINETUNE_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-12}"
+    INIT_LR="${INIT_LR:-1e-5}"
+    # 指标恢复基线：只优化连续情感回归，不引入描述或残差监督。
+    EXTRA_OPTIONS=(
+      model.gated_lambda_sent=1.0
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf=0.0
+      model.gated_lambda_align=0.0
+    )
+    ;;
+  finetune_sft)
+    MODEL_STAGE="direct_warmup"
+    ANCHOR_ROOT="$SFT_ROOT"
+    RUN_ROOT="$SFT_FINETUNE_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-12}"
+    INIT_LR="${INIT_LR:-1e-5}"
+    # 与 Direct/TGRF 组保持同一回归目标，仅替换为 SPI-SFT 初始化。
+    EXTRA_OPTIONS=(
+      model.gated_lambda_sent=1.0
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf=0.0
+      model.gated_lambda_align=0.0
+    )
+    ;;
+  finetune_tgrf)
+    MODEL_STAGE="direct_warmup"
+    ANCHOR_ROOT="$TGRF_ROOT"
+    RUN_ROOT="$TGRF_FINETUNE_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-12}"
+    INIT_LR="${INIT_LR:-1e-5}"
+    # 检验 TGRF 想象训练形成的表示能否在充分微调后带来净增益。
+    EXTRA_OPTIONS=(
+      model.gated_lambda_sent=1.0
+      model.gated_lambda_desc=0.0
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf=0.0
+      model.gated_lambda_align=0.0
+    )
+    ;;
+  finetune_tgrf_mtl)
+    MODEL_STAGE="direct_warmup"
+    ANCHOR_ROOT="$TGRF_ROOT"
+    RUN_ROOT="$TGRF_MTL_FINETUNE_ROOT"
+    MAX_EPOCH="${MAX_EPOCH:-12}"
+    INIT_LR="${INIT_LR:-1e-5}"
+    # 只额外保留描述辅助损失，判断回归阶段持续训练想象是否有帮助。
+    EXTRA_OPTIONS=(
+      model.gated_lambda_sent=1.0
+      model.gated_lambda_desc="${LAMBDA_DESC:-0.2}"
+      model.gated_lambda_cons=0.0
+      model.gated_lambda_cf=0.0
+      model.gated_lambda_align=0.0
+    )
+    ;;
   probe_sft)
     MODEL_STAGE="regression_probe"
     ANCHOR_ROOT="$SFT_ROOT"
