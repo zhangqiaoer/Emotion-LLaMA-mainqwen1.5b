@@ -34,6 +34,7 @@ class MOSIImaginationDataset(Dataset):
         audio_feat_dir=None,
         vision_feat_dir=None,
         include_sentiment_in_answer=True,
+        external_description_path=None,
     ):
 
         assert missing_mode in self.MODE_CONFIG
@@ -55,6 +56,17 @@ class MOSIImaginationDataset(Dataset):
         # 旧实验默认仍生成描述和分数；gated V2 会关闭该选项，
         # 让语言模型只学习描述，情感分数交给独立回归头。
         self.include_sentiment_in_answer = include_sentiment_in_answer
+        # 双 checkpoint 阶段离线保存 TGRF 的想象描述。训练 Direct+Residual
+        # 时按 sample_id 读取这些描述，避免同时把两套 1.5B 模型放入显存。
+        self.external_descriptions = {}
+        if external_description_path:
+            with open(external_description_path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            mapping = payload.get("mapping", payload)
+            for sample_id, value in mapping.items():
+                if isinstance(value, dict):
+                    value = value.get("description", value.get("generated", ""))
+                self.external_descriptions[str(sample_id)] = str(value).strip()
         self.debug_limit = 1
 
         # 加载标准 JSON 列表
@@ -138,7 +150,19 @@ class MOSIImaginationDataset(Dataset):
 
             # description_answer 永远不包含真实情感分数，供 gated 分支构造
             # 无标签泄漏的 imagination representation。
-            description_answer = "\n".join(target_parts)
+            gt_description_answer = "\n".join(target_parts)
+            description_answer = gt_description_answer
+            if self.external_descriptions:
+                # 外部描述必须覆盖 answer 和 description_answer，保证训练时
+                # imagination mask 对应的正是 TGRF 生成内容，而不是 GT 描述。
+                sample_key = str(v_id)
+                if sample_key not in self.external_descriptions:
+                    raise KeyError(f"外部想象描述缺少 sample_id={sample_key}")
+                description_answer = (
+                    self.external_descriptions[sample_key]
+                    or "[No reliable missing-modality description]"
+                )
+                target_parts = [description_answer]
 
             # 旧 SPI/TGRF 保留描述+分数生成；新 gated 配置只生成描述。
             if self.include_sentiment_in_answer:
@@ -181,6 +205,9 @@ class MOSIImaginationDataset(Dataset):
                 "instruction_input": prompt,
                 "answer": answer,
                 "description_answer": description_answer,
+                # 外部描述训练时仍保留人工描述作为生成质量参考，避免把
+                # TGRF 输入同时当成预测与 GT，导致 BLEU/ROUGE 虚高。
+                "gt_description_answer": gt_description_answer,
                 "sample_id": v_id,
                 "missing_mode": self.missing_mode,
                 "sentiment": float(sentiment_score),

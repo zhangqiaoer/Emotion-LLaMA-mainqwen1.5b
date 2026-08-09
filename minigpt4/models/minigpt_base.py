@@ -383,6 +383,7 @@ class MiniGPTBase(BaseModel):
         self.gated_export_oracle_diagnostics = gated_export_oracle_diagnostics
         if self.gated_imagination_control not in {
             "normal",
+            "external",
             "zero",
             "shuffle",
             "global_shuffle",
@@ -394,11 +395,12 @@ class MiniGPTBase(BaseModel):
             )
         if (
             self.gated_imagination_control
-            in {"global_shuffle", "opposite_shuffle"}
+            in {"external", "global_shuffle", "opposite_shuffle"}
             and not self.gated_external_descriptions
         ):
             raise ValueError(
-                "global/opposite shuffle requires gated_external_description_path"
+                "external imagination control requires "
+                "gated_external_description_path"
             )
         if self.use_gated_sentiment_head:
             if self.gated_training_stage not in {
@@ -1292,7 +1294,7 @@ class MiniGPTBase(BaseModel):
 
     @torch.no_grad()
     def predict_gated_sentiment(self, samples, generated_descriptions):
-        """使用模型自己生成的描述计算最终情感分数，避免验证时读取 GT 描述。"""
+        """使用生成或外部描述计算情感分数，验证时绝不读取 GT 描述。"""
         if not self.use_gated_sentiment_head:
             raise RuntimeError("Gated sentiment head is not enabled")
 
@@ -1301,12 +1303,13 @@ class MiniGPTBase(BaseModel):
             for text in generated_descriptions
         ]
         if self.gated_imagination_control in {
+            "external",
             "global_shuffle",
             "opposite_shuffle",
         }:
             sample_ids = samples.get("sample_id")
             if sample_ids is None:
-                raise KeyError("mapped shuffle requires samples['sample_id']")
+                raise KeyError("mapped imagination requires samples['sample_id']")
             descriptions = []
             for sample_id in sample_ids:
                 sample_key = str(sample_id)

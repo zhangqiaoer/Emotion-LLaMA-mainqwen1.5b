@@ -163,8 +163,15 @@ class MOSIPretrainTask(BaseTask):
                     )
 
                 results = []
+                reference_answers = samples.get(
+                    "gt_description_answer", samples["answer"]
+                )
                 for i in range(len(generated)):
                     gen_text = generated[i]
+                    if use_gated_sentiment:
+                        # external 模式下 Direct 自己生成的文本不会参与融合；
+                        # 指标与样本文件必须记录真正送入 gate 的 TGRF 描述。
+                        gen_text = gated_predictions["generated_descriptions"][i]
                     
                     # --- 核心：从生成文本中解析 [Sentiment Score] ---
                     pred_score = 0.0  # 默认值（解析失败时用）
@@ -203,7 +210,7 @@ class MOSIPretrainTask(BaseTask):
                         "missing_mode": missing_mode,
                         "loss": loss_val,
                         "generated": gen_text,
-                        "gt_text": samples["answer"][i], 
+                        "gt_text": reference_answers[i],
                         "sent_pred": pred_score,           # 从文本解析的分数（主指标）
                         "sent_head_pred": head_pred,        # 回归头分数（仅对比）
                         "sent_gt": gt_score,

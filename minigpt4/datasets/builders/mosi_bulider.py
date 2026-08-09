@@ -24,6 +24,10 @@ class MOSIImaginationBuilder(BaseDatasetBuilder):
         include_sentiment_in_answer = getattr(
             build_info, "include_sentiment_in_answer", True
         )
+        # 可选的离线 TGRF 描述映射；为空时完全保持旧数据流程。
+        external_description_path = getattr(
+            build_info, "external_description_path", None
+        )
 
         logging.info("Building MOSI Imagination datasets...")
 
@@ -42,6 +46,7 @@ class MOSIImaginationBuilder(BaseDatasetBuilder):
                 audio_feat_dir=audio_feat_dir,
                 vision_feat_dir=vision_feat_dir,
                 include_sentiment_in_answer=include_sentiment_in_answer,
+                external_description_path=external_description_path,
             )
 
             logging.info(
@@ -49,6 +54,7 @@ class MOSIImaginationBuilder(BaseDatasetBuilder):
                 f"samples: {len(datasets[split])}, "
                 f"missing_mode: {build_info.missing_mode}, "
                 f"include_sentiment_in_answer: {include_sentiment_in_answer}, "
+                f"external_description_path: {external_description_path}, "
                 f"audio_feat_dir: {audio_feat_dir}, "
                 f"vision_feat_dir: {vision_feat_dir}"
             )
