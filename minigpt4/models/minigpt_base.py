@@ -262,6 +262,7 @@ class MiniGPTBase(BaseModel):
         gated_imagination_control="normal",
         gated_external_description_path="",
         gated_export_oracle_diagnostics=False,
+        gated_separate_imagination_encoding=False,
        
     ):
         super().__init__()
@@ -349,6 +350,11 @@ class MiniGPTBase(BaseModel):
         self.gated_cf_loss_type = gated_cf_loss_type
         self.gated_fusion_type = gated_fusion_type
         self.gated_relation_residual_form = gated_relation_residual_form
+        # 默认沿用旧的同序列表示；新实验可把描述单独送入冻结 LLM，
+        # 阻断 description token 对可见模态 prompt 的因果注意力泄漏。
+        self.gated_separate_imagination_encoding = bool(
+            gated_separate_imagination_encoding
+        )
         if self.gated_cf_loss_type not in {"smooth_l1", "l1"}:
             raise ValueError(
                 "gated_cf_loss_type must be 'smooth_l1' or 'l1', "
@@ -951,6 +957,37 @@ class MiniGPTBase(BaseModel):
         mask = mask.unsqueeze(-1).to(hidden_states.dtype)
         return (hidden_states * mask).sum(dim=1) / mask.sum(dim=1).clamp_min(1.0)
 
+    def _encode_gated_descriptions_separately(self, descriptions):
+        """在不含可见模态上下文的序列中编码想象描述。"""
+        cleaned = [
+            str(text).strip() or "[No reliable missing-modality description]"
+            for text in descriptions
+        ]
+        tokens = self.llama_tokenizer(
+            cleaned,
+            return_tensors="pt",
+            padding=True,
+            truncation=True,
+            max_length=self.max_txt_len,
+            add_special_tokens=True,
+        )
+        device = next(self.llama_model.parameters()).device
+        input_ids = tokens.input_ids.to(device)
+        attention_mask = tokens.attention_mask.to(device)
+        # 双 checkpoint residual 阶段把语义编码器视为冻结特征提取器；
+        # 梯度只进入 imagination norm、gate 和 residual 小头。
+        with torch.no_grad(), self.maybe_autocast():
+            outputs = self.llama_model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                labels=None,
+                return_dict=True,
+                output_hidden_states=True,
+            )
+        return self._masked_mean(
+            outputs.hidden_states[-1], attention_mask.bool()
+        )
+
     @staticmethod
     def _reduce_sample_loss(sample_loss, reduction):
         if reduction == "none":
@@ -1131,9 +1168,14 @@ class MiniGPTBase(BaseModel):
             visible_repr = self._masked_mean(hidden_states, condition_mask).to(
                 head_dtype
             )
-            imagination_repr = self._masked_mean(
-                hidden_states, description_mask
-            ).to(head_dtype)
+            if self.gated_separate_imagination_encoding:
+                imagination_repr = self._encode_gated_descriptions_separately(
+                    description_answers
+                ).to(head_dtype)
+            else:
+                imagination_repr = self._masked_mean(
+                    hidden_states, description_mask
+                ).to(head_dtype)
             deterministic_direct = self.gated_training_stage in {
                 "residual_only",
                 "residual_relation",
@@ -1375,9 +1417,14 @@ class MiniGPTBase(BaseModel):
         hidden_states = outputs.hidden_states[-1]
         head_dtype = next(self.gated_sentiment_head.parameters()).dtype
         visible_repr = self._masked_mean(hidden_states, condition_mask).to(head_dtype)
-        imagination_repr = self._masked_mean(
-            hidden_states, description_mask
-        ).to(head_dtype)
+        if self.gated_separate_imagination_encoding:
+            imagination_repr = self._encode_gated_descriptions_separately(
+                descriptions
+            ).to(head_dtype)
+        else:
+            imagination_repr = self._masked_mean(
+                hidden_states, description_mask
+            ).to(head_dtype)
         if self.gated_imagination_control == "zero":
             # 置零保留同一个残差头，只移除逐样本想象语义。
             imagination_repr = torch.zeros_like(imagination_repr)

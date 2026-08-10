@@ -31,6 +31,9 @@ model:
   gated_imagination_control: "normal"
   # 仅诊断时开启，导出 GT 描述正常配对与打乱配对的回归结果。
   gated_export_oracle_diagnostics: false
+  # 默认保持旧 checkpoint 行为；双 checkpoint 内容归因实验显式开启，
+  # 让想象描述在无可见模态 prompt 的独立序列中编码。
+  gated_separate_imagination_encoding: false
 
 datasets:
   mosi_imagination:

@@ -56,6 +56,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_imagination_control="normal",
             gated_external_description_path="",
             gated_export_oracle_diagnostics=False,
+            gated_separate_imagination_encoding=False,
     ):
         # lora_target_modules = ["q_proj", "v_proj"]
         # lora_r=128
@@ -92,6 +93,9 @@ class MiniGPTv2(MiniGPTBase):
             gated_imagination_control=gated_imagination_control,
             gated_external_description_path=gated_external_description_path,
             gated_export_oracle_diagnostics=gated_export_oracle_diagnostics,
+            gated_separate_imagination_encoding=(
+                gated_separate_imagination_encoding
+            ),
         )
 
         #img_f_dim = self.visual_encoder.num_features * 4
@@ -195,6 +199,9 @@ class MiniGPTv2(MiniGPTBase):
         gated_export_oracle_diagnostics = cfg.get(
             "gated_export_oracle_diagnostics", False
         )
+        gated_separate_imagination_encoding = cfg.get(
+            "gated_separate_imagination_encoding", False
+        )
 
         model = cls(
             vit_model=vit_model,
@@ -228,6 +235,9 @@ class MiniGPTv2(MiniGPTBase):
             gated_imagination_control=gated_imagination_control,
             gated_external_description_path=gated_external_description_path,
             gated_export_oracle_diagnostics=gated_export_oracle_diagnostics,
+            gated_separate_imagination_encoding=(
+                gated_separate_imagination_encoding
+            ),
         )
 
         # 分阶段 checkpoint 只保存当阶段可训练参数。依次恢复 Direct、关系门控，
