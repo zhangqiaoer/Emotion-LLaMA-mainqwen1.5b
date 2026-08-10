@@ -24,6 +24,10 @@ PHASE="${PHASE:-all}"
 MAX_EPOCH="${MAX_EPOCH:-12}"
 INIT_LR="${INIT_LR:-5e-5}"
 LAMBDA_CF="${LAMBDA_CF:-0.0}"
+LAMBDA_ALIGN="${LAMBDA_ALIGN:-0.0}"
+MODEL_STAGE="${MODEL_STAGE:-residual_only}"
+FUSION_TYPE="${FUSION_TYPE:-concat}"
+RESIDUAL_FORM="${RESIDUAL_FORM:-absolute}"
 SEED="${SEED:-42}"
 SKIP_EXISTING="${SKIP_EXISTING:-1}"
 DRY_RUN="${DRY_RUN:-0}"
@@ -131,6 +135,14 @@ case "$PHASE" in
   export|train|all) ;;
   *) fail "PHASE 只能是 export、train 或 all，当前值：$PHASE" ;;
 esac
+case "$MODEL_STAGE" in
+  residual_only|residual_relation) ;;
+  *) fail "MODEL_STAGE 只能是 residual_only 或 residual_relation" ;;
+esac
+case "$FUSION_TYPE:$RESIDUAL_FORM" in
+  concat:absolute|relational:absolute|relational:difference) ;;
+  *) fail "不支持的融合设置：$FUSION_TYPE / $RESIDUAL_FORM" ;;
+esac
 [[ -f "$CFG_PATH" ]] || fail "配置不存在：$CFG_PATH"
 mkdir -p "$EXPORT_ROOT" "$MAPPING_ROOT" "$OUTPUT_ROOT"
 
@@ -187,6 +199,7 @@ for mode in $MODE_ORDER; do
     info "双 checkpoint residual mode${mode}"
     info "Direct 锚点：$direct_checkpoint"
     info "TGRF 描述：$mapping_path"
+    info "融合设置：$MODEL_STAGE / $FUSION_TYPE / $RESIDUAL_FORM"
     if [[ "$SKIP_EXISTING" == "1" ]] \
       && find "$output_dir" -type f -name checkpoint_best.pth -print -quit \
         | grep -q .; then
@@ -201,11 +214,14 @@ for mode in $MODE_ORDER; do
           --cfg-path "$CFG_PATH" \
           --options \
           model.ckpt="$direct_checkpoint" \
-          model.gated_training_stage=residual_only \
+          model.gated_training_stage="$MODEL_STAGE" \
+          model.gated_fusion_type="$FUSION_TYPE" \
+          model.gated_relation_residual_form="$RESIDUAL_FORM" \
           model.gated_lambda_sent=1.0 \
           model.gated_lambda_desc=0.0 \
           model.gated_lambda_cons=0.0 \
           model.gated_lambda_cf="$LAMBDA_CF" \
+          model.gated_lambda_align="$LAMBDA_ALIGN" \
           model.gated_imagination_control=external \
           model.gated_external_description_path="$mapping_path" \
           datasets.mosi_imagination.build_info.missing_mode="$mode" \
