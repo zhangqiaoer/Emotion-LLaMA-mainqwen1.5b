@@ -29,6 +29,7 @@ MODEL_STAGE="${MODEL_STAGE:-residual_only}"
 FUSION_TYPE="${FUSION_TYPE:-concat}"
 RESIDUAL_FORM="${RESIDUAL_FORM:-absolute}"
 SEPARATE_IMAGINATION="${SEPARATE_IMAGINATION:-false}"
+NEGATIVE_STRATEGY="${NEGATIVE_STRATEGY:-roll}"
 SEED="${SEED:-42}"
 SKIP_EXISTING="${SKIP_EXISTING:-1}"
 DRY_RUN="${DRY_RUN:-0}"
@@ -202,6 +203,7 @@ for mode in $MODE_ORDER; do
     info "TGRF 描述：$mapping_path"
     info "融合设置：$MODEL_STAGE / $FUSION_TYPE / $RESIDUAL_FORM"
     info "独立描述编码：$SEPARATE_IMAGINATION"
+    info "想象负例策略：$NEGATIVE_STRATEGY"
     if [[ "$SKIP_EXISTING" == "1" ]] \
       && find "$output_dir" -type f -name checkpoint_best.pth -print -quit \
         | grep -q .; then
@@ -220,6 +222,7 @@ for mode in $MODE_ORDER; do
           model.gated_fusion_type="$FUSION_TYPE" \
           model.gated_relation_residual_form="$RESIDUAL_FORM" \
           model.gated_separate_imagination_encoding="$SEPARATE_IMAGINATION" \
+          model.gated_negative_strategy="$NEGATIVE_STRATEGY" \
           model.gated_lambda_sent=1.0 \
           model.gated_lambda_desc=0.0 \
           model.gated_lambda_cons=0.0 \

@@ -34,6 +34,8 @@ model:
   # 默认保持旧 checkpoint 行为；双 checkpoint 内容归因实验显式开启，
   # 让想象描述在无可见模态 prompt 的独立序列中编码。
   gated_separate_imagination_encoding: false
+  # roll 兼容旧实验；opposite 使用批内情感标签距离最大的想象描述作为负例。
+  gated_negative_strategy: "roll"
 
 datasets:
   mosi_imagination:

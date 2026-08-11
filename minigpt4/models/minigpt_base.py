@@ -263,6 +263,7 @@ class MiniGPTBase(BaseModel):
         gated_external_description_path="",
         gated_export_oracle_diagnostics=False,
         gated_separate_imagination_encoding=False,
+        gated_negative_strategy="roll",
        
     ):
         super().__init__()
@@ -355,6 +356,14 @@ class MiniGPTBase(BaseModel):
         self.gated_separate_imagination_encoding = bool(
             gated_separate_imagination_encoding
         )
+        # roll 保留旧实验；opposite 为每个样本选择批内情感标签距离最大的描述，
+        # 避免把同极性、语义仍相容的描述错误地当成强负例。
+        self.gated_negative_strategy = gated_negative_strategy
+        if self.gated_negative_strategy not in {"roll", "opposite"}:
+            raise ValueError(
+                "gated_negative_strategy must be 'roll' or 'opposite', "
+                f"got {self.gated_negative_strategy!r}"
+            )
         if self.gated_cf_loss_type not in {"smooth_l1", "l1"}:
             raise ValueError(
                 "gated_cf_loss_type must be 'smooth_l1' or 'l1', "
@@ -1193,11 +1202,32 @@ class MiniGPTBase(BaseModel):
                 and (self.gated_lambda_cf > 0 or self.gated_lambda_align > 0)
                 and imagination_repr.size(0) > 1
             ):
-                # 数据加载每轮都会打乱样本；批内循环错配可形成不同负例。
+                # 默认保留旧的循环错配；极性 hard-negative 则选择批内标签距离
+                # 最大的描述，使 gate 学到真正有情感冲突的样本级负例。
+                if self.gated_negative_strategy == "opposite":
+                    label_distance = torch.abs(
+                        sentiment_labels[:, None] - sentiment_labels[None, :]
+                    )
+                    label_distance = label_distance.masked_fill(
+                        torch.eye(
+                            label_distance.size(0),
+                            dtype=torch.bool,
+                            device=label_distance.device,
+                        ),
+                        -1.0,
+                    )
+                    negative_indices = label_distance.argmax(dim=1)
+                    negative_imagination_repr = imagination_repr.index_select(
+                        0, negative_indices
+                    )
+                else:
+                    negative_imagination_repr = torch.roll(
+                        imagination_repr, shifts=1, dims=0
+                    )
                 # 错误想象应退回冻结 Direct，而不是学习另一个情感捷径。
                 counterfactual_outputs = self.gated_sentiment_head(
                     visible_repr,
-                    torch.roll(imagination_repr, shifts=1, dims=0),
+                    negative_imagination_repr,
                     fusion_type=self.gated_fusion_type,
                     deterministic_direct=deterministic_direct,
                 )
