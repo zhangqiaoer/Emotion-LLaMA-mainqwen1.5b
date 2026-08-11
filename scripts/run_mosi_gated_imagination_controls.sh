@@ -27,6 +27,11 @@ FUSION_TYPE="${FUSION_TYPE:-concat}"
 RELATION_RESIDUAL_FORM="${RELATION_RESIDUAL_FORM:-absolute}"
 GLOBAL_SHUFFLE_PATH="${GLOBAL_SHUFFLE_PATH:-}"
 OPPOSITE_SHUFFLE_PATH="${OPPOSITE_SHUFFLE_PATH:-}"
+# external 对照显式读取与训练阶段相同的逐样本想象描述，避免把在线生成结果
+# 与预先导出的 TGRF 描述混为一谈。
+NORMAL_DESCRIPTION_PATH="${NORMAL_DESCRIPTION_PATH:-}"
+# 开启后，想象描述在不含可见模态 prompt 的序列中由冻结 LLM 独立编码。
+SEPARATE_IMAGINATION="${SEPARATE_IMAGINATION:-false}"
 
 info() { echo "[$(date '+%F %T')] [INFO] $*"; }
 fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
@@ -77,16 +82,18 @@ for mode in $MODE_ORDER; do
   fi
   for control in $CONTROLS; do
     case "$control" in
-      normal|zero|shuffle|global_shuffle|opposite_shuffle) ;;
+      normal|external|zero|shuffle|global_shuffle|opposite_shuffle) ;;
       *) fail "未知对照条件：$control" ;;
     esac
     external_description_path=""
-    if [[ "$control" == "global_shuffle" ]]; then
+    if [[ "$control" == "external" ]]; then
+      external_description_path="$NORMAL_DESCRIPTION_PATH"
+    elif [[ "$control" == "global_shuffle" ]]; then
       external_description_path="$GLOBAL_SHUFFLE_PATH"
     elif [[ "$control" == "opposite_shuffle" ]]; then
       external_description_path="$OPPOSITE_SHUFFLE_PATH"
     fi
-    if [[ "$control" == "global_shuffle" || "$control" == "opposite_shuffle" ]]; then
+    if [[ "$control" == "external" || "$control" == "global_shuffle" || "$control" == "opposite_shuffle" ]]; then
       [[ -f "$external_description_path" ]] \
         || fail "$control 映射文件不存在：$external_description_path"
     fi
@@ -118,6 +125,7 @@ for mode in $MODE_ORDER; do
         model.gated_training_stage="$MODEL_STAGE" \
         model.gated_fusion_type="$FUSION_TYPE" \
         model.gated_relation_residual_form="$RELATION_RESIDUAL_FORM" \
+        model.gated_separate_imagination_encoding="$SEPARATE_IMAGINATION" \
         model.gated_imagination_control="$control" \
         model.gated_external_description_path="$external_description_path" \
         model.gated_export_oracle_diagnostics="$EXPORT_ORACLE_DIAGNOSTICS" \
