@@ -138,8 +138,8 @@ case "$PHASE" in
   *) fail "PHASE 只能是 export、train 或 all，当前值：$PHASE" ;;
 esac
 case "$MODEL_STAGE" in
-  residual_only|residual_relation) ;;
-  *) fail "MODEL_STAGE 只能是 residual_only 或 residual_relation" ;;
+  residual_only|residual_relation|imagination_probe) ;;
+  *) fail "MODEL_STAGE 只能是 residual_only、residual_relation 或 imagination_probe" ;;
 esac
 case "$FUSION_TYPE:$RESIDUAL_FORM" in
   concat:absolute|relational:absolute|relational:difference) ;;

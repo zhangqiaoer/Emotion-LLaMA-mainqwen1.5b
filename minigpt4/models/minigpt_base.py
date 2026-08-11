@@ -99,6 +99,14 @@ class GatedResidualSentimentHead(nn.Module):
             nn.Dropout(dropout),
             nn.Linear(fusion_dim, 1),
         )
+        # 描述情感可用性探针只读取独立编码的想象描述；它不参与旧方法，
+        # 用于先判断描述本身是否包含可回归的逐样本情感信号。
+        self.imagination_head = nn.Sequential(
+            nn.Linear(hidden_size, fusion_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(fusion_dim, 1),
+        )
 
         fused_dim = hidden_size * 2
         # residual 表示缺失模态想象对 Direct 结果提出的修正量。
@@ -165,6 +173,7 @@ class GatedResidualSentimentHead(nn.Module):
         if restore_direct_training:
             self.direct_head.eval()
         direct_pred = self.direct_head(visible_repr).squeeze(-1)
+        imagination_pred = self.imagination_head(imagination_repr).squeeze(-1)
         if restore_direct_training:
             self.direct_head.train()
 
@@ -216,6 +225,7 @@ class GatedResidualSentimentHead(nn.Module):
 
         return {
             "direct_pred": direct_pred,
+            "imagination_pred": imagination_pred,
             "residual": residual,
             "gate": gate,
             "gate_logit": gate_logit,
@@ -420,6 +430,7 @@ class MiniGPTBase(BaseModel):
         if self.use_gated_sentiment_head:
             if self.gated_training_stage not in {
                 "regression_probe",
+                "imagination_probe",
                 "direct_warmup",
                 "joint",
                 "residual_only",
@@ -429,6 +440,7 @@ class MiniGPTBase(BaseModel):
             }:
                 raise ValueError(
                     "gated_training_stage must be 'regression_probe', "
+                    "'imagination_probe', "
                     "'direct_warmup', 'joint' "
                     "'residual_only', 'residual_relation', 'relation_align' "
                     "or 'relation_residual', "
@@ -487,6 +499,20 @@ class MiniGPTBase(BaseModel):
             trainable_modules = (
                 self.gated_sentiment_head.visible_norm,
                 self.gated_sentiment_head.direct_head,
+            )
+            for module in trainable_modules:
+                for parameter in module.parameters():
+                    parameter.requires_grad = True
+            return
+
+        if self.gated_training_stage == "imagination_probe":
+            # 冻结可见模态、Direct、融合门控和 LLM，只训练描述归一化与
+            # 描述回归头；由此隔离测量 TGRF 想象文本自身的情感可用性。
+            for parameter in self.parameters():
+                parameter.requires_grad = False
+            trainable_modules = (
+                self.gated_sentiment_head.imagination_norm,
+                self.gated_sentiment_head.imagination_head,
             )
             for module in trainable_modules:
                 for parameter in module.parameters():
@@ -1197,6 +1223,9 @@ class MiniGPTBase(BaseModel):
                 fusion_type=self.gated_fusion_type,
                 deterministic_direct=deterministic_direct,
             )
+            if self.gated_training_stage == "imagination_probe":
+                # 探针的最终预测严格来自描述分支，不允许可见模态或 Direct 旁路。
+                gated_outputs["final_pred"] = gated_outputs["imagination_pred"]
             if (
                 self.training
                 and (self.gated_lambda_cf > 0 or self.gated_lambda_align > 0)
@@ -1469,6 +1498,8 @@ class MiniGPTBase(BaseModel):
             fusion_type=self.gated_fusion_type,
             deterministic_direct=True,
         )
+        if self.gated_training_stage == "imagination_probe":
+            gated_outputs["final_pred"] = gated_outputs["imagination_pred"]
         gated_outputs["generated_descriptions"] = descriptions
         gated_outputs["imagination_control"] = self.gated_imagination_control
         return gated_outputs
