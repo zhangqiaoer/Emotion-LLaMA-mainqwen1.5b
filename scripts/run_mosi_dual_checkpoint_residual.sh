@@ -15,6 +15,7 @@ PYTHON_BIN="${PYTHON_BIN:-/home/zy/anaconda3/envs/qwensth/bin/python}"
 CFG_PATH="${CFG_PATH:-$PROJECT_ROOT/train_configs/qwenmosi_gated.yaml}"
 IMAGINATION_ROOT="${IMAGINATION_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-ft-tgrf-mtl}"
 DIRECT_ROOT="${DIRECT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-ft-direct}"
+PROBE_ROOT="${PROBE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-imagination-description-probe}"
 EXPORT_ROOT="${EXPORT_ROOT:-$CKPT_ROOT/dual_checkpoint_imagination_export}"
 MAPPING_ROOT="${MAPPING_ROOT:-$CKPT_ROOT/dual_checkpoint_imagination_maps}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-dual-checkpoint-residual}"
@@ -138,8 +139,8 @@ case "$PHASE" in
   *) fail "PHASE 只能是 export、train 或 all，当前值：$PHASE" ;;
 esac
 case "$MODEL_STAGE" in
-  residual_only|residual_relation|imagination_probe) ;;
-  *) fail "MODEL_STAGE 只能是 residual_only、residual_relation 或 imagination_probe" ;;
+  residual_only|residual_relation|imagination_probe|score_bottleneck|score_direct_control) ;;
+  *) fail "MODEL_STAGE 不受支持：$MODEL_STAGE" ;;
 esac
 case "$FUSION_TYPE:$RESIDUAL_FORM" in
   concat:absolute|relational:absolute|relational:difference) ;;
@@ -196,6 +197,17 @@ for mode in $MODE_ORDER; do
       || fail "训练前缺少外部描述映射：$mapping_path"
     direct_checkpoint="$(select_checkpoint "$DIRECT_ROOT/mode${mode}")" \
       || fail "找不到 Direct checkpoint：$DIRECT_ROOT/mode${mode}"
+    LOAD_OPTIONS=(model.ckpt="$direct_checkpoint")
+    if [[ "$MODEL_STAGE" == "score_bottleneck" || "$MODEL_STAGE" == "score_direct_control" ]]; then
+      probe_checkpoint="$(select_checkpoint "$PROBE_ROOT/mode${mode}")" \
+        || fail "找不到想象描述探针 checkpoint：$PROBE_ROOT/mode${mode}"
+      # 先恢复 Direct，再恢复描述探针；新的分数融合头保持零初始化。
+      LOAD_OPTIONS=(
+        model.base_ckpt="$direct_checkpoint"
+        model.relation_ckpt="$probe_checkpoint"
+      )
+      info "描述探针：$probe_checkpoint"
+    fi
     output_dir="$OUTPUT_ROOT/mode${mode}"
     train_log="$OUTPUT_ROOT/mode${mode}.log"
     info "双 checkpoint residual mode${mode}"
@@ -217,7 +229,7 @@ for mode in $MODE_ORDER; do
         CUDA_VISIBLE_DEVICES="$GPU_ID" PYTHONNOUSERSITE=1 "$PYTHON_BIN" train.py \
           --cfg-path "$CFG_PATH" \
           --options \
-          model.ckpt="$direct_checkpoint" \
+          "${LOAD_OPTIONS[@]}" \
           model.gated_training_stage="$MODEL_STAGE" \
           model.gated_fusion_type="$FUSION_TYPE" \
           model.gated_relation_residual_form="$RESIDUAL_FORM" \

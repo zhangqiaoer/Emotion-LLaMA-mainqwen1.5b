@@ -107,6 +107,15 @@ class GatedResidualSentimentHead(nn.Module):
             nn.Dropout(dropout),
             nn.Linear(fusion_dim, 1),
         )
+        # 分数瓶颈只接收 Direct 与想象探针的标量输出，避免再次从高维描述
+        # 表示中学习全局偏置。小型修正头以零输出初始化，训练从 Direct 开始。
+        self.score_bottleneck_head = nn.Sequential(
+            nn.Linear(5, 16),
+            nn.GELU(),
+            nn.Linear(16, 1),
+        )
+        nn.init.zeros_(self.score_bottleneck_head[-1].weight)
+        nn.init.zeros_(self.score_bottleneck_head[-1].bias)
 
         fused_dim = hidden_size * 2
         # residual 表示缺失模态想象对 Direct 结果提出的修正量。
@@ -231,6 +240,26 @@ class GatedResidualSentimentHead(nn.Module):
             "gate_logit": gate_logit,
             "final_pred": final_pred,
         }
+
+    def fuse_sentiment_scores(self, direct_pred, imagination_pred, direct_only=False):
+        """以低维关系特征校准 Direct；direct_only 是同容量公平对照。"""
+        if direct_only:
+            # 用 Direct 自身替代想象分数，保留相同网络与参数量，同时允许
+            # d 和 d^2 的非线性校准，避免把普通校准误认为想象增益。
+            imagination_pred = direct_pred
+        delta = direct_pred - imagination_pred
+        score_features = torch.stack(
+            [
+                direct_pred,
+                imagination_pred,
+                delta,
+                torch.abs(delta),
+                direct_pred * imagination_pred,
+            ],
+            dim=-1,
+        )
+        correction = self.score_bottleneck_head(score_features).squeeze(-1)
+        return direct_pred + correction, correction
 
 
 class MiniGPTBase(BaseModel):
@@ -431,6 +460,8 @@ class MiniGPTBase(BaseModel):
             if self.gated_training_stage not in {
                 "regression_probe",
                 "imagination_probe",
+                "score_bottleneck",
+                "score_direct_control",
                 "direct_warmup",
                 "joint",
                 "residual_only",
@@ -441,6 +472,7 @@ class MiniGPTBase(BaseModel):
                 raise ValueError(
                     "gated_training_stage must be 'regression_probe', "
                     "'imagination_probe', "
+                    "'score_bottleneck', 'score_direct_control', "
                     "'direct_warmup', 'joint' "
                     "'residual_only', 'residual_relation', 'relation_align' "
                     "or 'relation_residual', "
@@ -480,6 +512,9 @@ class MiniGPTBase(BaseModel):
             self.gated_sentiment_head.relation_gate_head,
             self.gated_sentiment_head.relation_residual_head,
         )
+        # 新增的分数头只在专用阶段训练；其余所有旧阶段保持原参数范围。
+        for parameter in self.gated_sentiment_head.score_bottleneck_head.parameters():
+            parameter.requires_grad = False
         # 未选中的融合分支始终冻结，保持旧 concat 实验的参数范围不变。
         inactive_modules = (
             relation_modules
@@ -517,6 +552,15 @@ class MiniGPTBase(BaseModel):
             for module in trainable_modules:
                 for parameter in module.parameters():
                     parameter.requires_grad = True
+            return
+
+        if self.gated_training_stage in {"score_bottleneck", "score_direct_control"}:
+            # Direct 与描述探针均由前序 checkpoint 冻结恢复，本阶段只学习
+            # 五维分数关系上的小修正头。
+            for parameter in self.parameters():
+                parameter.requires_grad = False
+            for parameter in self.gated_sentiment_head.score_bottleneck_head.parameters():
+                parameter.requires_grad = True
             return
 
         if self.gated_training_stage == "direct_warmup":
@@ -1226,6 +1270,22 @@ class MiniGPTBase(BaseModel):
             if self.gated_training_stage == "imagination_probe":
                 # 探针的最终预测严格来自描述分支，不允许可见模态或 Direct 旁路。
                 gated_outputs["final_pred"] = gated_outputs["imagination_pred"]
+            elif self.gated_training_stage in {
+                "score_bottleneck",
+                "score_direct_control",
+            }:
+                final_pred, score_correction = (
+                    self.gated_sentiment_head.fuse_sentiment_scores(
+                        gated_outputs["direct_pred"],
+                        gated_outputs["imagination_pred"],
+                        direct_only=(
+                            self.gated_training_stage == "score_direct_control"
+                        ),
+                    )
+                )
+                gated_outputs["final_pred"] = final_pred
+                gated_outputs["residual"] = score_correction
+                gated_outputs["gate"] = torch.ones_like(score_correction)
             if (
                 self.training
                 and (self.gated_lambda_cf > 0 or self.gated_lambda_align > 0)
@@ -1500,6 +1560,17 @@ class MiniGPTBase(BaseModel):
         )
         if self.gated_training_stage == "imagination_probe":
             gated_outputs["final_pred"] = gated_outputs["imagination_pred"]
+        elif self.gated_training_stage in {"score_bottleneck", "score_direct_control"}:
+            final_pred, score_correction = (
+                self.gated_sentiment_head.fuse_sentiment_scores(
+                    gated_outputs["direct_pred"],
+                    gated_outputs["imagination_pred"],
+                    direct_only=(self.gated_training_stage == "score_direct_control"),
+                )
+            )
+            gated_outputs["final_pred"] = final_pred
+            gated_outputs["residual"] = score_correction
+            gated_outputs["gate"] = torch.ones_like(score_correction)
         gated_outputs["generated_descriptions"] = descriptions
         gated_outputs["imagination_control"] = self.gated_imagination_control
         return gated_outputs
