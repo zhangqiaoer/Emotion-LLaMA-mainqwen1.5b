@@ -13,6 +13,8 @@ CFG_PATH="${CFG_PATH:-$PROJECT_ROOT/train_configs/qwenmosi_gated.yaml}"
 RESIDUAL_ROOT="${RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-only}"
 WARMUP_ROOT="${WARMUP_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-direct-warmup}"
 RELATION_ALIGN_ROOT="${RELATION_ALIGN_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-align}"
+# 分数瓶颈评测需要依次恢复 Direct、描述探针和瓶颈小头。
+PROBE_ROOT="${PROBE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-imagination-description-probe}"
 EVAL_ROOT="${EVAL_ROOT:-$CKPT_ROOT/gated_imagination_controls}"
 GPU_ID="${GPU_ID:-3}"
 MODE_ORDER="${MODE_ORDER:-6}"
@@ -80,6 +82,18 @@ for mode in $MODE_ORDER; do
       model.ckpt="$residual_checkpoint"
     )
   fi
+  if [[ "$MODEL_STAGE" == "score_bottleneck" || "$MODEL_STAGE" == "score_direct_control" ]]; then
+    # 描述探针按 validation Corr 选 best，瓶颈头仍由 CHECKPOINT_KIND 控制。
+    CHECKPOINT_KIND=best
+    relation_checkpoint="$(select_checkpoint "$PROBE_ROOT/mode${mode}")" \
+      || fail "找不到描述探针 checkpoint：$PROBE_ROOT/mode${mode}"
+    CHECKPOINT_KIND="$old_checkpoint_kind"
+    LOAD_OPTIONS=(
+      model.base_ckpt="$warmup_checkpoint"
+      model.relation_ckpt="$relation_checkpoint"
+      model.ckpt="$residual_checkpoint"
+    )
+  fi
   for control in $CONTROLS; do
     case "$control" in
       normal|external|zero|shuffle|global_shuffle|opposite_shuffle) ;;
@@ -109,7 +123,7 @@ for mode in $MODE_ORDER; do
     info "开始：$SPLIT / $CHECKPOINT_KIND / $control / mode${mode}"
     info "Direct 锚点：$warmup_checkpoint"
     if [[ -n "$relation_checkpoint" ]]; then
-      info "Relation 门控：$relation_checkpoint"
+      info "中间阶段参数：$relation_checkpoint"
     fi
     info "Residual 参数：$residual_checkpoint"
     if [[ "$DRY_RUN" == "1" ]]; then
