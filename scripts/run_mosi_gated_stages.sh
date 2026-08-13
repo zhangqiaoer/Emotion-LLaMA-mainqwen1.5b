@@ -41,6 +41,9 @@ PROJECT_ROOT="${PROJECT_ROOT:-/home/zy/mywork/Emotion-LLaMA-mainqwen}"
 CKPT_ROOT="${CKPT_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints}"
 PYTHON_BIN="${PYTHON_BIN:-/home/zy/anaconda3/envs/qwensth/bin/python}"
 CFG_PATH="${CFG_PATH:-$PROJECT_ROOT/train_configs/qwenmosi_gated.yaml}"
+# 数据集配置键默认保持 MOSI，不影响既有命令；MOSEI 与 CH-SIMS 的
+# 自动化脚本会显式覆盖该值，从而复用完全相同的阶段和优化逻辑。
+DATASET_KEY="${DATASET_KEY:-datasets.mosi_imagination}"
 GPU_ID="${GPU_ID:-3}"
 MODE_ORDER="${MODE_ORDER:-6}"
 STAGE="${STAGE:-warmup}"
@@ -428,8 +431,8 @@ for mode in $MODE_ORDER; do
       "${LOAD_OPTIONS[@]}" \
       model.gated_training_stage="$MODEL_STAGE" \
       "${EXTRA_OPTIONS[@]}" \
-      datasets.mosi_imagination.build_info.missing_mode="$mode" \
-      datasets.mosi_imagination.build_info.include_sentiment_in_answer=False \
+      "$DATASET_KEY.build_info.missing_mode=$mode" \
+      "$DATASET_KEY.build_info.include_sentiment_in_answer=False" \
       run.max_epoch="$MAX_EPOCH" \
       run.init_lr="$INIT_LR" \
       run.seed="$SEED" \
