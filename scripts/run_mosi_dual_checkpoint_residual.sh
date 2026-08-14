@@ -13,6 +13,9 @@ PROJECT_ROOT="${PROJECT_ROOT:-/home/zy/mywork/Emotion-LLaMA-mainqwen}"
 CKPT_ROOT="${CKPT_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints}"
 PYTHON_BIN="${PYTHON_BIN:-/home/zy/anaconda3/envs/qwensth/bin/python}"
 CFG_PATH="${CFG_PATH:-$PROJECT_ROOT/train_configs/qwenmosi_gated.yaml}"
+# 默认继续使用 MOSI；跨数据集 wrapper 显式传入 SIMS/MOSEI 的配置键，
+# 复用同一套 checkpoint 选择、描述导出和无 test 泄漏约束。
+DATASET_KEY="${DATASET_KEY:-datasets.mosi_imagination}"
 IMAGINATION_ROOT="${IMAGINATION_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-ft-tgrf-mtl}"
 DIRECT_ROOT="${DIRECT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-ft-direct}"
 PROBE_ROOT="${PROBE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-imagination-description-probe}"
@@ -173,9 +176,9 @@ for mode in $MODE_ORDER; do
           model.use_grad_checkpoint=False \
           model.gated_training_stage=direct_warmup \
           model.gated_imagination_control=normal \
-          datasets.mosi_imagination.build_info.missing_mode="$mode" \
-          datasets.mosi_imagination.build_info.include_sentiment_in_answer=False \
-          datasets.mosi_imagination.build_info.external_description_path="" \
+          "$DATASET_KEY.build_info.missing_mode=$mode" \
+          "$DATASET_KEY.build_info.include_sentiment_in_answer=False" \
+          "$DATASET_KEY.build_info.external_description_path=" \
           run.evaluate=True run.max_epoch=1 \
           run.train_splits=[] run.valid_splits=[] \
           'run.test_splits=["train","valid"]' \
@@ -242,9 +245,9 @@ for mode in $MODE_ORDER; do
           model.gated_lambda_align="$LAMBDA_ALIGN" \
           model.gated_imagination_control=external \
           model.gated_external_description_path="$mapping_path" \
-          datasets.mosi_imagination.build_info.missing_mode="$mode" \
-          datasets.mosi_imagination.build_info.include_sentiment_in_answer=False \
-          datasets.mosi_imagination.build_info.external_description_path="$mapping_path" \
+          "$DATASET_KEY.build_info.missing_mode=$mode" \
+          "$DATASET_KEY.build_info.include_sentiment_in_answer=False" \
+          "$DATASET_KEY.build_info.external_description_path=$mapping_path" \
           run.max_epoch="$MAX_EPOCH" \
           run.init_lr="$INIT_LR" \
           run.seed="$SEED" \
