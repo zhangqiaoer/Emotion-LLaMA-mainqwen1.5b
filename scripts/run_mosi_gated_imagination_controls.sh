@@ -10,6 +10,8 @@ PROJECT_ROOT="${PROJECT_ROOT:-/home/zy/mywork/Emotion-LLaMA-mainqwen}"
 CKPT_ROOT="${CKPT_ROOT:-/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints}"
 PYTHON_BIN="${PYTHON_BIN:-/home/zy/anaconda3/envs/qwensth/bin/python}"
 CFG_PATH="${CFG_PATH:-$PROJECT_ROOT/train_configs/qwenmosi_gated.yaml}"
+# 默认仍使用 MOSI；跨数据集包装脚本会显式传入 MOSEI/CH-SIMS 的数据键。
+DATASET_KEY="${DATASET_KEY:-datasets.mosi_imagination}"
 RESIDUAL_ROOT="${RESIDUAL_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-residual-only}"
 WARMUP_ROOT="${WARMUP_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-direct-warmup}"
 RELATION_ALIGN_ROOT="${RELATION_ALIGN_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-gated-relation-align}"
@@ -143,9 +145,9 @@ for mode in $MODE_ORDER; do
         model.gated_imagination_control="$control" \
         model.gated_external_description_path="$external_description_path" \
         model.gated_export_oracle_diagnostics="$EXPORT_ORACLE_DIAGNOSTICS" \
-        datasets.mosi_imagination.build_info.missing_mode="$mode" \
-        datasets.mosi_imagination.build_info.include_sentiment_in_answer=False \
-        "datasets.mosi_imagination.build_info.splits=[train,$SPLIT]" \
+        "$DATASET_KEY.build_info.missing_mode=$mode" \
+        "$DATASET_KEY.build_info.include_sentiment_in_answer=False" \
+        "$DATASET_KEY.build_info.splits=[train,$SPLIT]" \
         run.evaluate=True run.max_epoch=1 run.train_splits=[] run.valid_splits=[] \
         "run.test_splits=[\"$SPLIT\"]" run.distributed=False run.wandb_log=False \
         run.output_dir="$output_dir"
