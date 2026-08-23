@@ -47,6 +47,13 @@ class MOSIPretrainTask(BaseTask):
     def setup_task(cls, cfg):
         task = cls()
         task.val_max_new_tokens = int(cfg.run_cfg.get("val_max_new_tokens", 256))
+        # 默认保持论文主评测的确定性解码；只有多候选可靠性实验显式开启采样。
+        task.val_do_sample = bool(cfg.run_cfg.get("val_do_sample", False))
+        task.val_top_p = float(cfg.run_cfg.get("val_top_p", 0.95))
+        task.val_temperature = float(cfg.run_cfg.get("val_temperature", 0.9))
+        task.val_repetition_penalty = float(
+            cfg.run_cfg.get("val_repetition_penalty", 1.15)
+        )
         return task
 
     def train_step(self, model, samples):
@@ -147,8 +154,12 @@ class MOSIPretrainTask(BaseTask):
                     samples,
                     max_new_tokens=getattr(self, "val_max_new_tokens", 256),
                     num_beams=1,
-                    repetition_penalty=1.15,
-                    do_sample=False
+                    repetition_penalty=getattr(
+                        self, "val_repetition_penalty", 1.15
+                    ),
+                    do_sample=getattr(self, "val_do_sample", False),
+                    top_p=getattr(self, "val_top_p", 0.95),
+                    temperature=getattr(self, "val_temperature", 0.9),
                 )
 
                 # gated V2 必须使用模型自己生成的描述做第二次前向，

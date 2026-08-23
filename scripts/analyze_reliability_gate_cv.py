@@ -128,14 +128,36 @@ def prepare_arrays(rows: list[dict], condition: str, seed: int) -> dict[str, np.
     candidate = np.asarray([row["sent_pred"] for row in rows], dtype=np.float64)
     labels = np.asarray([row["sent_gt"] for row in rows], dtype=np.float64)
     descriptions = [str(row.get("generated", "")) for row in rows]
+    # K 候选汇总文件可额外提供推理时可计算的不确定性和一致性特征；
+    # 单候选旧文件没有这些字段时全部回退为 0，保持原实验完全兼容。
+    extra_feature_names = (
+        "candidate_std",
+        "candidate_range",
+        "mean_abs_direct_gap",
+        "candidate_sign_agreement",
+        "direct_sign_agreement",
+        "semantic_consistency",
+        "length_std",
+        "placeholder_rate",
+    )
+    extra_features = {
+        name: np.asarray([row.get(name, 0.0) for row in rows], dtype=np.float64)
+        for name in extra_feature_names
+    }
 
     if condition == "zero":
         candidate = np.zeros_like(candidate)
         descriptions = ["" for _ in descriptions]
+        extra_features = {
+            name: np.zeros_like(values) for name, values in extra_features.items()
+        }
     elif condition == "shuffle":
         permutation = make_derangement(len(rows), seed)
         candidate = candidate[permutation]
         descriptions = [descriptions[index] for index in permutation]
+        extra_features = {
+            name: values[permutation] for name, values in extra_features.items()
+        }
     elif condition != "correct":
         raise ValueError(condition)
 
@@ -162,6 +184,7 @@ def prepare_arrays(rows: list[dict], condition: str, seed: int) -> dict[str, np.
             char_count / 500.0,
             placeholder,
             (direct * candidate >= 0).astype(np.float64),
+            *[extra_features[name] for name in extra_feature_names],
         ]
     )
     return {
