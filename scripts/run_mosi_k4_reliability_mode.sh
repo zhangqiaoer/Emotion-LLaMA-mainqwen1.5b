@@ -10,6 +10,10 @@ CFG_PATH="${CFG_PATH:-$PROJECT_ROOT/train_configs/qwenmosi_gated.yaml}"
 MODE="${MODE:?必须设置 MODE，例如 MODE=2}"
 GPU_ID="${GPU_ID:?必须设置 GPU_ID}"
 K="${K:-4}"
+# 当前 SFT 描述模型在低温下分布很尖；开放解码参数，确保正式实验获得真实候选差异。
+TOP_P="${TOP_P:-0.98}"
+TEMPERATURE="${TEMPERATURE:-1.2}"
+REPETITION_PENALTY="${REPETITION_PENALTY:-1.10}"
 SEED_BASE="${SEED_BASE:-4200}"
 SKIP_EXISTING="${SKIP_EXISTING:-1}"
 MIN_FREE_MB="${MIN_FREE_MB:-8000}"
@@ -73,8 +77,9 @@ for ((candidate_index=0; candidate_index<K; candidate_index++)); do
         'run.test_splits=["valid"]' \
         run.distributed=False run.wandb_log=False \
         run.seed="$candidate_seed" \
-        run.val_do_sample=True run.val_top_p=0.95 run.val_temperature=0.9 \
-        run.val_repetition_penalty=1.15 \
+        run.val_do_sample=True run.val_top_p="$TOP_P" \
+        run.val_temperature="$TEMPERATURE" \
+        run.val_repetition_penalty="$REPETITION_PENALTY" \
         run.output_dir="$generation_root"
     ) 2>&1 | tee "$generation_log"
 
@@ -82,6 +87,8 @@ for ((candidate_index=0; candidate_index<K; candidate_index++)); do
     [[ -f "$generation_file" ]] || fail "candidate$candidate_index 未生成 validation JSONL"
     GENERATION_FILE="$generation_file" MAPPING_PATH="$mapping_path" MODE="$MODE" \
       CANDIDATE_INDEX="$candidate_index" CANDIDATE_SEED="$candidate_seed" \
+      DECODING_TOP_P="$TOP_P" DECODING_TEMPERATURE="$TEMPERATURE" \
+      DECODING_REPETITION_PENALTY="$REPETITION_PENALTY" \
       "$PYTHON_BIN" - <<'PY'
 import json
 import os
@@ -113,8 +120,11 @@ with open(output, "w", encoding="utf-8") as handle:
                 "candidate_index": int(os.environ["CANDIDATE_INDEX"]),
                 "seed": int(os.environ["CANDIDATE_SEED"]),
                 "do_sample": True,
-                "top_p": 0.95,
-                "temperature": 0.9,
+                "top_p": float(os.environ["DECODING_TOP_P"]),
+                "temperature": float(os.environ["DECODING_TEMPERATURE"]),
+                "repetition_penalty": float(
+                    os.environ["DECODING_REPETITION_PENALTY"]
+                ),
                 "split_counts": {"valid": len(mapping)},
                 "contains_test": False,
                 "source_file": source,

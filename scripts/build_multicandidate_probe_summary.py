@@ -21,6 +21,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--input", action="append", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--expected-candidates", type=int, default=4)
+    parser.add_argument(
+        "--min-diverse-sample-rate",
+        type=float,
+        default=0.5,
+        help="至少包含两个不同描述的样本比例下限；不足时拒绝输出伪多候选结果。",
+    )
     return parser.parse_args()
 
 
@@ -81,6 +87,7 @@ def main() -> None:
             raise ValueError(f"候选 {index} 的样本集合与候选 0 不一致")
 
     output_rows = []
+    diverse_sample_count = 0
     for sample_id in sample_ids:
         rows = [records[sample_id] for records in candidates]
         labels = np.asarray([row["sent_gt"] for row in rows], dtype=np.float64)
@@ -95,6 +102,9 @@ def main() -> None:
             )
         scores = np.asarray([row["sent_pred"] for row in rows], dtype=np.float64)
         descriptions = [str(row.get("generated", "")).strip() for row in rows]
+        unique_description_count = len(set(descriptions))
+        if unique_description_count >= 2:
+            diverse_sample_count += 1
         lengths = np.asarray([len(text.split()) for text in descriptions], dtype=np.float64)
         placeholders = np.asarray(
             [
@@ -136,7 +146,16 @@ def main() -> None:
                 "candidate_scores": scores.tolist(),
                 "candidate_descriptions": descriptions,
                 "candidate_files": [str(path) for path in paths],
+                "unique_description_count": unique_description_count,
             }
+        )
+
+    # 多候选可靠性依赖候选分歧；解码退化为重复文本时，拒绝生成误导性的门控结果。
+    diverse_sample_rate = diverse_sample_count / len(output_rows)
+    if diverse_sample_rate < args.min_diverse_sample_rate:
+        raise ValueError(
+            f"候选多样性不足：仅 {diverse_sample_rate:.1%} 的样本包含不同描述，"
+            f"低于阈值 {args.min_diverse_sample_rate:.1%}"
         )
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -149,6 +168,7 @@ def main() -> None:
                 "mode": args.mode,
                 "candidates": len(paths),
                 "samples": len(output_rows),
+                "diverse_sample_rate": diverse_sample_rate,
                 "output": str(args.output),
             },
             ensure_ascii=False,
