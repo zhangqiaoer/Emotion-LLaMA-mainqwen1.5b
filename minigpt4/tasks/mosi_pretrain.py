@@ -54,6 +54,9 @@ class MOSIPretrainTask(BaseTask):
         task.val_repetition_penalty = float(
             cfg.run_cfg.get("val_repetition_penalty", 1.15)
         )
+        # 模型加载过程可能重置全局 RNG；记录评估 seed，并在每个生成 batch 前显式恢复。
+        task.val_sampling_seed = int(cfg.run_cfg.get("seed", 42))
+        task._val_sampling_step = 0
         return task
 
     def train_step(self, model, samples):
@@ -150,6 +153,21 @@ class MOSIPretrainTask(BaseTask):
                 emos_pred_head = outputs["emos_pred"].detach().cpu().numpy()  # 回归头预测（仅对比用）
 
                 # 2. 生成文本推理结果
+                if getattr(self, "val_do_sample", False):
+                    # Unsloth/Transformers 在模型加载阶段可能把不同进程重置到同一 RNG 状态。
+                    # 使用 run.seed + batch 序号在 generate 前重置 CPU/CUDA RNG，保证候选既可复现又能随 seed 改变。
+                    sampling_seed = int(getattr(self, "val_sampling_seed", 42)) + int(
+                        getattr(self, "_val_sampling_step", 0)
+                    )
+                    torch.manual_seed(sampling_seed)
+                    if torch.cuda.is_available():
+                        torch.cuda.manual_seed_all(sampling_seed)
+                    if self._val_sampling_step == 0:
+                        logging.info(
+                            "Validation stochastic decoding explicitly reseeded: seed=%d",
+                            sampling_seed,
+                        )
+                    self._val_sampling_step += 1
                 generated = model.generate_from_samples(
                     samples,
                     max_new_tokens=getattr(self, "val_max_new_tokens", 256),
