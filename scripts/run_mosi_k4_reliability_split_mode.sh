@@ -11,6 +11,7 @@ MODE="${MODE:?必须设置 MODE，例如 MODE=2}"
 GPU_ID="${GPU_ID:?必须设置 GPU_ID}"
 SPLIT="${SPLIT:-valid}"
 RUN_GATE_CV="${RUN_GATE_CV:-auto}"
+MAX_DIRECT_SCORE_RANGE="${MAX_DIRECT_SCORE_RANGE:-}"
 K="${K:-4}"
 # 当前 SFT 描述模型在低温下分布很尖；开放解码参数，确保正式实验获得真实候选差异。
 TOP_P="${TOP_P:-0.98}"
@@ -30,6 +31,10 @@ fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
 
 case "$MODE" in 2|3|6) ;; *) fail "首轮只允许 MODE=2/3/6，当前为 $MODE" ;; esac
 case "$SPLIT" in train|valid) ;; *) fail "SPLIT 只允许 train/valid，当前为 $SPLIT" ;; esac
+# train 样本更多，依据全量审计使用 0.03；valid 继续保持更严格的 0.02。
+if [[ -z "$MAX_DIRECT_SCORE_RANGE" ]]; then
+  [[ "$SPLIT" == "train" ]] && MAX_DIRECT_SCORE_RANGE=0.03 || MAX_DIRECT_SCORE_RANGE=0.02
+fi
 if [[ "$RUN_GATE_CV" == "auto" ]]; then
   [[ "$SPLIT" == "valid" ]] && RUN_GATE_CV=1 || RUN_GATE_CV=0
 fi
@@ -173,6 +178,7 @@ for probe_file in "${probe_files[@]}"; do
 done
 "$PYTHON_BIN" "$PROJECT_ROOT/scripts/build_multicandidate_probe_summary.py" \
   --mode "$MODE" --expected-candidates "$K" \
+  --max-direct-score-range "$MAX_DIRECT_SCORE_RANGE" \
   "${build_args[@]}" --output "$summary_input"
 
 if [[ "$RUN_GATE_CV" == "1" ]]; then
