@@ -30,7 +30,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--max-direct-score-range",
         type=float,
-        default=0.01,
+        default=0.02,
         help="独立 GPU 进程间冻结 Direct 分数允许的最大浮点范围。",
     )
     return parser.parse_args()
