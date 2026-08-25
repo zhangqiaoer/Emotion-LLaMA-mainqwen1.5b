@@ -27,6 +27,12 @@ def parse_args() -> argparse.Namespace:
         default=0.5,
         help="至少包含两个不同描述的样本比例下限；不足时拒绝输出伪多候选结果。",
     )
+    parser.add_argument(
+        "--max-direct-score-range",
+        type=float,
+        default=0.01,
+        help="独立 GPU 进程间冻结 Direct 分数允许的最大浮点范围。",
+    )
     return parser.parse_args()
 
 
@@ -96,9 +102,12 @@ def main() -> None:
         )
         if not np.allclose(labels, labels[0]):
             raise ValueError(f"{sample_id} 的候选标签不一致：{labels.tolist()}")
-        if not np.allclose(direct_scores, direct_scores[0], atol=1e-5):
+        direct_score_range = float(np.max(direct_scores) - np.min(direct_scores))
+        # 四个 probe 在独立 GPU 进程中运行，可能出现毫量级数值漂移；超阈值才视为资产错配。
+        if direct_score_range > args.max_direct_score_range:
             raise ValueError(
-                f"{sample_id} 的冻结 Direct 分数不一致：{direct_scores.tolist()}"
+                f"{sample_id} 的冻结 Direct 分数范围 {direct_score_range:.6f} "
+                f"超过阈值 {args.max_direct_score_range:.6f}：{direct_scores.tolist()}"
             )
         scores = np.asarray([row["sent_pred"] for row in rows], dtype=np.float64)
         descriptions = [str(row.get("generated", "")).strip() for row in rows]
@@ -117,14 +126,17 @@ def main() -> None:
         positive_rate = float(np.mean(signs > 0))
         negative_rate = float(np.mean(signs < 0))
         zero_rate = float(np.mean(signs == 0))
-        direct_sign = np.sign(direct_scores[0])
+        direct_score = float(np.mean(direct_scores))
+        direct_sign = np.sign(direct_score)
 
         output_rows.append(
             {
                 "sample_id": sample_id,
                 "missing_mode": args.mode,
                 "sent_gt": float(labels[0]),
-                "direct_sent_pred": float(direct_scores[0]),
+                # 使用四次冻结 Direct 的均值抵消独立进程的微小浮点漂移。
+                "direct_sent_pred": direct_score,
+                "direct_score_range": direct_score_range,
                 # 均值是门控候选分数；方差和文本一致性决定是否值得使用它。
                 "sent_pred": float(np.mean(scores)),
                 "generated": "\n\n".join(
@@ -134,7 +146,7 @@ def main() -> None:
                 "candidate_std": float(np.std(scores)),
                 "candidate_range": float(np.max(scores) - np.min(scores)),
                 "mean_abs_direct_gap": float(
-                    np.mean(np.abs(scores - direct_scores[0]))
+                    np.mean(np.abs(scores - direct_score))
                 ),
                 "candidate_sign_agreement": max(
                     positive_rate, negative_rate, zero_rate
