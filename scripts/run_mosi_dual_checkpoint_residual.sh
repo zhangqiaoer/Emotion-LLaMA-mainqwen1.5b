@@ -17,6 +17,9 @@ CFG_PATH="${CFG_PATH:-$PROJECT_ROOT/train_configs/qwenmosi_gated.yaml}"
 # 复用同一套 checkpoint 选择、描述导出和无 test 泄漏约束。
 DATASET_KEY="${DATASET_KEY:-datasets.mosi_imagination}"
 IMAGINATION_ROOT="${IMAGINATION_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-ft-tgrf-mtl}"
+# 允许消融脚本显式记录描述生成器来源，避免将 SFT 或普通 GRPO
+# 生成的描述误标为 TGRF-MTL。默认值保持历史流程的语义不变。
+DESCRIPTION_SOURCE="${DESCRIPTION_SOURCE:-TGRF-MTL validation-best generated descriptions}"
 DIRECT_ROOT="${DIRECT_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-regression-ft-direct}"
 PROBE_ROOT="${PROBE_ROOT:-$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-imagination-description-probe}"
 EXPORT_ROOT="${EXPORT_ROOT:-$CKPT_ROOT/dual_checkpoint_imagination_export}"
@@ -77,14 +80,14 @@ PY
 }
 
 build_mapping() {
-  local train_file="$1" valid_file="$2" mapping_path="$3" mode="$4"
-  "$PYTHON_BIN" - "$train_file" "$valid_file" "$mapping_path" "$mode" <<'PY'
+  local train_file="$1" valid_file="$2" mapping_path="$3" mode="$4" source_name="$5"
+  "$PYTHON_BIN" - "$train_file" "$valid_file" "$mapping_path" "$mode" "$source_name" <<'PY'
 import json
 import os
 import re
 import sys
 
-train_path, valid_path, output_path, mode = sys.argv[1:]
+train_path, valid_path, output_path, mode, source_name = sys.argv[1:]
 mapping = {}
 split_counts = {}
 
@@ -123,7 +126,7 @@ with open(output_path, "w", encoding="utf-8") as handle:
         {
             "metadata": {
                 "missing_mode": int(mode),
-                "source": "TGRF-MTL validation-best generated descriptions",
+                "source": source_name,
                 "split_counts": split_counts,
                 "contains_test": False,
             },
@@ -190,7 +193,7 @@ for mode in $MODE_ORDER; do
       valid_file="$(find "$export_dir" -type f -name 'sample_results_valid_*.jsonl' -print0 | xargs -0 -r ls -t | head -n 1)"
       [[ -f "$train_file" ]] || fail "没有生成 train 描述：$export_dir"
       [[ -f "$valid_file" ]] || fail "没有生成 valid 描述：$export_dir"
-      build_mapping "$train_file" "$valid_file" "$mapping_path" "$mode"
+      build_mapping "$train_file" "$valid_file" "$mapping_path" "$mode" "$DESCRIPTION_SOURCE"
       info "外部描述映射已生成：$mapping_path"
     fi
   fi
@@ -215,7 +218,8 @@ for mode in $MODE_ORDER; do
     train_log="$OUTPUT_ROOT/mode${mode}.log"
     info "双 checkpoint residual mode${mode}"
     info "Direct 锚点：$direct_checkpoint"
-    info "TGRF 描述：$mapping_path"
+    info "想象描述：$mapping_path"
+    info "描述来源：$DESCRIPTION_SOURCE"
     info "融合设置：$MODEL_STAGE / $FUSION_TYPE / $RESIDUAL_FORM"
     info "独立描述编码：$SEPARATE_IMAGINATION"
     info "想象负例策略：$NEGATIVE_STRATEGY"
