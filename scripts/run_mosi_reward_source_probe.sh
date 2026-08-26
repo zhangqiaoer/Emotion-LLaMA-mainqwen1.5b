@@ -33,7 +33,15 @@ case "$METHOD" in
     IMAGINATION_ROOT="$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-v2grpo"
     DESCRIPTION_SOURCE="MOSI SPI-TGRF v2grpo validation-best generated descriptions"
     ;;
-  *) fail "METHOD 必须为 sft、standard_grpo 或 tgrf，当前值：${METHOD:-<empty>}" ;;
+  no_sentiment|no_similarity|no_format|no_length)
+    # 四个变体直接复用早已训练完成的 reward-ablation checkpoint；
+    # 本阶段只在相同冻结探针协议下测量描述信息性，不重跑 GRPO。
+    IMAGINATION_ROOT="$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-reward-ablation/$METHOD"
+    DESCRIPTION_SOURCE="MOSI SPI-TGRF reward ablation ${METHOD} validation-best generated descriptions"
+    ;;
+  *)
+    fail "METHOD 必须为 sft、standard_grpo、tgrf、no_sentiment、no_similarity、no_format 或 no_length，当前值：${METHOD:-<empty>}"
+    ;;
 esac
 
 for required in \
@@ -58,4 +66,3 @@ MODEL_STAGE=imagination_probe SEPARATE_IMAGINATION=true \
 MAX_EPOCH="${MAX_EPOCH:-12}" INIT_LR="${INIT_LR:-5e-5}" \
 SEED="$SEED" SKIP_EXISTING="$SKIP_EXISTING" DRY_RUN="$DRY_RUN" \
 bash "$PROJECT_ROOT/scripts/run_mosi_dual_checkpoint_residual.sh"
-
