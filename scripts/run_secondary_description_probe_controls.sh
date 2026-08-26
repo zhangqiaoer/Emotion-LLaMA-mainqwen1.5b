@@ -20,6 +20,13 @@ DRY_RUN="${DRY_RUN:-0}"
 fail() { echo "[$(date '+%F %T')] [ERROR] $*" >&2; exit 1; }
 
 case "$DATASET" in
+  mosi)
+    # MOSI reward-stage 消融通过外层 wrapper 显式传入正式 v2grpo
+    # 描述映射和探针；此处只补齐数据配置，不改变历史默认路径。
+    CFG_PATH="$PROJECT_ROOT/train_configs/qwenmosi_gated.yaml"
+    DATASET_KEY="datasets.mosi_imagination"
+    PREFIX=mosi
+    ;;
   mosei)
     CFG_PATH="$PROJECT_ROOT/train_configs/qwenmosei_gated.yaml"
     DATASET_KEY="datasets.mosi_imagination"
@@ -30,13 +37,13 @@ case "$DATASET" in
     DATASET_KEY="datasets.sims_imagination"
     PREFIX=sims
     ;;
-  *) fail "DATASET 只能是 mosei 或 sims，当前值：$DATASET" ;;
+  *) fail "DATASET 只能是 mosi、mosei 或 sims，当前值：$DATASET" ;;
 esac
 
-DIRECT_ROOT="$CKPT_ROOT/save_checkpoint-${PREFIX}-qwen1.5b-regression-ft-direct"
-PROBE_ROOT="$CKPT_ROOT/save_checkpoint-${PREFIX}-qwen1.5b-imagination-description-probe"
-MAPPING_ROOT="$CKPT_ROOT/${PREFIX}_dual_checkpoint_imagination_maps"
-CONTROL_MAP_ROOT="$CKPT_ROOT/${PREFIX}_description_probe_control_maps"
+DIRECT_ROOT="${DIRECT_ROOT:-$CKPT_ROOT/save_checkpoint-${PREFIX}-qwen1.5b-regression-ft-direct}"
+PROBE_ROOT="${PROBE_ROOT:-$CKPT_ROOT/save_checkpoint-${PREFIX}-qwen1.5b-imagination-description-probe}"
+MAPPING_ROOT="${MAPPING_ROOT:-$CKPT_ROOT/${PREFIX}_dual_checkpoint_imagination_maps}"
+CONTROL_MAP_ROOT="${CONTROL_MAP_ROOT:-$CKPT_ROOT/${PREFIX}_description_probe_control_maps}"
 EVAL_ROOT="${EVAL_ROOT:-$CKPT_ROOT/${PREFIX}_description_probe_validation_controls}"
 mkdir -p "$CONTROL_MAP_ROOT" "$EVAL_ROOT"
 
