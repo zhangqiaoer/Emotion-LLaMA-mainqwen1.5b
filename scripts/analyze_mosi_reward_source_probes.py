@@ -22,6 +22,18 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--checkpoint-root", type=Path, required=True)
     parser.add_argument("--modes", type=int, nargs="+", default=[2, 3, 6])
+    parser.add_argument(
+        "--methods",
+        nargs="+",
+        default=list(METHODS),
+        help="需要汇总的 reward-source probe 方法名称。",
+    )
+    parser.add_argument(
+        "--baselines",
+        nargs="+",
+        default=list(BASELINES),
+        help="与完整 TGRF 做配对检验的方法名称。",
+    )
     parser.add_argument("--iterations", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -247,7 +259,14 @@ def main() -> None:
     args = parse_args()
     predictions: dict[tuple[str, int], dict[str, tuple[float, float]]] = {}
     summary_rows = []
-    for method in METHODS:
+    # 方法列表可由命令行扩展到 reward 分量消融，默认行为不变。
+    if "tgrf" not in args.methods:
+        raise ValueError("--methods 必须包含 tgrf，它是配对差异的正式方法。")
+    unknown_baselines = sorted(set(args.baselines) - set(args.methods))
+    if unknown_baselines:
+        raise ValueError(f"--baselines 中存在未汇总的方法：{unknown_baselines}")
+
+    for method in args.methods:
         for mode in args.modes:
             result_path, log_row = select_best_result(args.checkpoint_root, method, mode)
             records = load_predictions(result_path)
@@ -267,7 +286,7 @@ def main() -> None:
             )
 
     bootstrap_rows = []
-    for baseline_index, baseline_name in enumerate(BASELINES):
+    for baseline_index, baseline_name in enumerate(args.baselines):
         aligned_modes = []
         reference_ids = None
         for mode in args.modes:
