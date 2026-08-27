@@ -258,4 +258,18 @@ class MiniGPTv2(MiniGPTBase):
             ckpt = torch.load(ckpt_path, map_location="cpu")
             model.load_state_dict(ckpt["model"], strict=False)
 
+        probe_init_seed = cfg.get("gated_probe_init_seed", None)
+        if (
+            gated_training_stage == "imagination_probe"
+            and probe_init_seed is not None
+        ):
+            # 必须在 checkpoint 链加载之后重置：这样既不会改动 Qwen/LoRA、
+            # 模态投影或 Direct 锚点，也不会被上游 checkpoint 的同名键覆盖。
+            model.reset_imagination_probe_parameters(int(probe_init_seed))
+            print(
+                "Reset imagination probe parameters with seed: {}".format(
+                    int(probe_init_seed)
+                )
+            )
+
         return model

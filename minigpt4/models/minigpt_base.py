@@ -625,6 +625,25 @@ class MiniGPTBase(BaseModel):
             ):
                 parameter.requires_grad = True
 
+    def reset_imagination_probe_parameters(self, seed):
+        """仅按指定 seed 重置想象描述探针，不扰动冻结主干与 Direct 锚点。"""
+        if not self.use_gated_sentiment_head:
+            raise RuntimeError("重置想象探针前必须启用 gated sentiment head")
+
+        probe_modules = (
+            self.gated_sentiment_head.imagination_norm,
+            self.gated_sentiment_head.imagination_head,
+        )
+        # fork_rng 只在局部使用探针 seed，避免初始化动作提前消耗训练阶段的
+        # DataLoader/Dropout 随机流；训练入口会在建模后统一恢复 run.seed。
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(int(seed))
+            for probe_module in probe_modules:
+                for module in probe_module.modules():
+                    reset_parameters = getattr(module, "reset_parameters", None)
+                    if callable(reset_parameters):
+                        reset_parameters()
+
     def parse_missing_mode(self, missing_mode):
         MODE_CONFIG = {
             0: ["text", "audio", "vision"],

@@ -92,6 +92,11 @@ def main():
     datasets = task.build_datasets(cfg)
     model = task.build_model(cfg)
 
+    # Qwen/Unsloth 在加载 LoRA 时会设置自身的 random_state，可能覆盖入口 seed。
+    # 建模完成后再次恢复实验 seed，确保 DataLoader、Dropout 等训练随机流真正受
+    # run.seed 控制；seed=42 的既有实验行为保持不变。
+    setup_seeds(cfg)
+
     runner = get_runner_class(cfg)(
         cfg=cfg, job_id=job_id, task=task, model=model, datasets=datasets
     )

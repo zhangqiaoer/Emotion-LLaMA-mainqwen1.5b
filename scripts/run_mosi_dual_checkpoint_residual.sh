@@ -238,6 +238,7 @@ for mode in $MODE_ORDER; do
           --options \
           "${LOAD_OPTIONS[@]}" \
           model.gated_training_stage="$MODEL_STAGE" \
+          model.gated_probe_init_seed="$SEED" \
           model.gated_fusion_type="$FUSION_TYPE" \
           model.gated_relation_residual_form="$RESIDUAL_FORM" \
           model.gated_separate_imagination_encoding="$SEPARATE_IMAGINATION" \
