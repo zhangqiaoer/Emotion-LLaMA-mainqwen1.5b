@@ -13,6 +13,9 @@ GPU_ID="${GPU_ID:-0}"
 MODE_ORDER="${MODE_ORDER:-2 3 6}"
 PHASE="${PHASE:-all}"
 SEED="${SEED:-42}"
+# 额外随机种子只需重训描述探针；RUN_TAG 隔离输出目录，
+# 同时继续复用与 seed 42 完全相同的冻结描述映射。
+RUN_TAG="${RUN_TAG:-}"
 SKIP_EXISTING="${SKIP_EXISTING:-1}"
 DRY_RUN="${DRY_RUN:-0}"
 
@@ -54,6 +57,9 @@ done
 EXPORT_ROOT="$CKPT_ROOT/mosi_reward_source_description_export/$METHOD"
 MAPPING_ROOT="$CKPT_ROOT/mosi_reward_source_description_maps/$METHOD"
 PROBE_ROOT="$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-reward-source-probe-$METHOD"
+if [[ -n "$RUN_TAG" ]]; then
+  PROBE_ROOT="${PROBE_ROOT}-${RUN_TAG}"
+fi
 
 PROJECT_ROOT="$PROJECT_ROOT" CKPT_ROOT="$CKPT_ROOT" \
 GPU_ID="$GPU_ID" MODE_ORDER="$MODE_ORDER" PHASE="$PHASE" \
