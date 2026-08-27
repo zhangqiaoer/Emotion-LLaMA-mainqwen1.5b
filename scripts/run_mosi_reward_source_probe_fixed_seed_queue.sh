@@ -9,6 +9,8 @@ PROJECT_ROOT="${PROJECT_ROOT:-/home/zy/mywork/Emotion-LLaMA-mainqwen}"
 GPU_ID="${GPU_ID:?必须指定 GPU_ID}"
 SEED="${SEED:?必须指定 SEED}"
 METHOD_ORDER="${METHOD_ORDER:-tgrf}"
+# 后台启动时可用逗号传递多方法，避免远程 shell 对带空格环境变量的二次解析。
+METHOD_ORDER="${METHOD_ORDER//,/ }"
 MODE_ORDER="${MODE_ORDER:-2 3 6}"
 RUN_TAG="${RUN_TAG:-seed${SEED}-fixed}"
 MAX_EPOCH="${MAX_EPOCH:-12}"
