@@ -181,15 +181,13 @@ def write_outputs(rows: list[dict[str, Any]], output_dir: Path) -> None:
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in rows:
-        stored_numel = row.get("stored_numel", "-")
+        # 未启用张量检查时用横线占位；启用时直接复用行内真实统计值。
+        display_row = {**row, "stored_numel": row.get("stored_numel", "-")}
         lines.append(
             "| {method} | m{mode} | {sample_count} | {batch_count} | "
             "{total_seconds:.0f} | {milliseconds_per_sample:.1f} | "
             "{samples_per_second:.4f} | {peak_cuda_mib} | "
-            "{checkpoint_mib:.2f} | {stored_numel} |".format(
-                stored_numel=stored_numel,
-                **row,
-            )
+            "{checkpoint_mib:.2f} | {stored_numel} |".format(**display_row)
         )
 
     lines.extend(["", "## 方法宏平均", ""])
