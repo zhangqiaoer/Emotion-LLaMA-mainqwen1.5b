@@ -100,8 +100,9 @@ def improvement(metric: str, tgrf_value: float, baseline_value: float) -> float:
     return tgrf_value - baseline_value
 
 
-def sample_std(values: list[float]) -> float:
-    return float(np.std(values, ddof=1)) if len(values) > 1 else 0.0
+def population_std(values: list[float]) -> float:
+    # 与 TFR-Net/MPLMM 三随机种子主表统一使用总体标准差（ddof=0）。
+    return float(np.std(values, ddof=0)) if len(values) > 1 else 0.0
 
 
 def main() -> None:
@@ -185,7 +186,7 @@ def main() -> None:
                         "mode": f"m{mode}",
                         "metric": metric,
                         "mean": float(np.mean(values)),
-                        "std": sample_std(values),
+                        "std": population_std(values),
                         "min": min(values),
                         "max": max(values),
                         "seeds": len(values),
@@ -216,7 +217,7 @@ def main() -> None:
                     "mode": "macro_m2_m3_m6",
                     "metric": metric,
                     "mean": float(np.mean(values)),
-                    "std": sample_std(values),
+                    "std": population_std(values),
                     "min": min(values),
                     "max": max(values),
                     "seeds": len(values),
@@ -275,7 +276,7 @@ def main() -> None:
                         "mode": mode,
                         "metric": metric,
                         "mean_improvement": float(np.mean(values)),
-                        "std_improvement": sample_std(values),
+                        "std_improvement": population_std(values),
                         "wins": sum(value > tolerance for value in values),
                         "ties": sum(abs(value) <= tolerance for value in values),
                         "losses": sum(value < -tolerance for value in values),
