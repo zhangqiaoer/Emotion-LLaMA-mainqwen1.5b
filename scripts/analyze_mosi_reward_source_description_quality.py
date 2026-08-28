@@ -29,7 +29,7 @@ FIELD_MARKERS = {
     "visual": "Visual Description",
 }
 PLACEHOLDER_PATTERNS = (
-    "missing - infer",
+    "missing - infer from available modalities",
     "missing modality",
     "not provided",
     "not available",
@@ -94,8 +94,17 @@ def load_mapping(path: Path) -> dict[str, str]:
 
 
 def normalize_generated(value: str) -> str:
-    text = re.sub(r"\s+", " ", value.strip())
-    if not text or any(pattern in text.lower() for pattern in PLACEHOLDER_PATTERNS):
+    # 部分模型先生成了有效内容，末尾又复述 prompt 占位符；只删除占位符，
+    # 不能因为整段包含 "Missing" 就抹掉前面的真实描述。
+    text = re.sub(
+        r"\[\s*Missing\s*-\s*Infer\s+from\s+available\s+modalities\s*\]",
+        " ",
+        value,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"\s+", " ", text.strip())
+    normalized = text.lower().strip(" []:.-")
+    if not text or normalized in PLACEHOLDER_PATTERNS:
         return ""
     return text
 
@@ -113,10 +122,14 @@ def extract_fields(text: str) -> tuple[dict[str, str], list[str]]:
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         value = normalize_generated(text[match.end() : end])
         if marker == "audio description":
-            fields["audio"] = value
+            # 重复字段属于格式错误，但内容评测保留第一个有效答案，避免后续
+            # 空占位符或附加解释覆盖已经生成的描述。
+            if value and not fields.get("audio"):
+                fields["audio"] = value
             markers.append("audio")
         elif marker == "visual description":
-            fields["visual"] = value
+            if value and not fields.get("visual"):
+                fields["visual"] = value
             markers.append("visual")
         else:
             markers.append("sentiment")
@@ -254,6 +267,7 @@ def main() -> None:
                 for row in field_rows
                 if row["method"] == method and row["mode"] == mode_name
             ]
+            parsed_fields = [row for row in selected_fields if int(row["parsed"])]
             summary_rows.append(
                 {
                     "method": method,
@@ -271,6 +285,15 @@ def main() -> None:
                     "ROUGE_L": float(np.mean([row["ROUGE_L"] for row in selected_samples])),
                     "BERTScore": float(
                         np.mean([row["BERTScore"] for row in selected_samples])
+                    ),
+                    "conditional_BLEU": float(
+                        np.mean([row["BLEU"] for row in parsed_fields])
+                    ),
+                    "conditional_ROUGE_L": float(
+                        np.mean([row["ROUGE_L"] for row in parsed_fields])
+                    ),
+                    "conditional_BERTScore": float(
+                        np.mean([row["BERTScore"] for row in parsed_fields])
                     ),
                 }
             )
