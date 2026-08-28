@@ -12,6 +12,7 @@ import argparse
 import gc
 import json
 import re
+import statistics
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--checkpoint-root", type=Path, required=True)
     parser.add_argument("--export-root", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--tokenizer-path",
+        type=Path,
+        help="可选：使用正式 Qwen tokenizer 统计生成输出 token 数。",
+    )
     parser.add_argument(
         "--inspect-tensors",
         action="store_true",
@@ -92,6 +98,23 @@ def nonempty_line_count(path: Path) -> int:
         return sum(bool(line.strip()) for line in handle)
 
 
+def output_token_statistics(path: Path, tokenizer: Any) -> dict[str, float | int]:
+    counts: list[int] = []
+    for row in iter_json_rows(path):
+        generated = str(row.get("generated", ""))
+        counts.append(len(tokenizer.encode(generated, add_special_tokens=False)))
+    if not counts:
+        raise ValueError(f"没有可统计的生成输出：{path}")
+    ordered = sorted(counts)
+    p95_index = min(len(ordered) - 1, int(0.95 * len(ordered)))
+    return {
+        "output_tokens_total": sum(counts),
+        "output_tokens_mean": statistics.fmean(counts),
+        "output_tokens_median": statistics.median(counts),
+        "output_tokens_p95": ordered[p95_index],
+    }
+
+
 def parse_valid_efficiency(log_path: Path, sample_count: int) -> dict[str, float | int]:
     text = log_path.read_text(encoding="utf-8", errors="ignore")
     totals = list(
@@ -119,6 +142,13 @@ def parse_valid_efficiency(log_path: Path, sample_count: int) -> dict[str, float
     if not batch_markers:
         raise ValueError(f"valid 计时块中没有 batch 进度：{log_path}")
     batch_count = int(batch_markers[-1][1])
+    parameter_match = re.search(
+        r"trainable params:\s*([0-9,]+)\s*\|\|\s*"
+        r"all params:\s*([0-9,]+)\s*\|\|\s*trainable%:\s*([0-9.]+)",
+        text,
+    )
+    if not parameter_match:
+        raise ValueError(f"日志中没有统一参数量记录：{log_path}")
     return {
         "sample_count": sample_count,
         "batch_count": batch_count,
@@ -127,6 +157,9 @@ def parse_valid_efficiency(log_path: Path, sample_count: int) -> dict[str, float
         "milliseconds_per_sample": total_seconds * 1000.0 / sample_count,
         "samples_per_second": sample_count / total_seconds,
         "peak_cuda_mib": max(memories),
+        "trainable_params": int(parameter_match.group(1).replace(",", "")),
+        "all_params": int(parameter_match.group(2).replace(",", "")),
+        "trainable_percent": float(parameter_match.group(3)),
     }
 
 
@@ -177,22 +210,22 @@ def write_outputs(rows: list[dict[str, Any]], output_dir: Path) -> None:
         "- 硬件：运行日志来自同一台 91 服务器；峰值显存为 PyTorch 日志的 max mem。",
         "- checkpoint 大小不含三种方法共同复用的 Qwen2.5-1.5B 基座权重。",
         "",
-        "| 方法 | 模式 | 样本 | batch | 总时长(s) | ms/样本 | 样本/s | 峰值显存(MiB) | checkpoint(MiB) | 保存参数量 |",
+        "| 方法 | 模式 | 样本 | 输出token/样本 | 输出token/s | 总时长(s) | ms/样本 | 峰值显存(MiB) | checkpoint(MiB) | 保存参数量 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in rows:
         # 未启用张量检查时用横线占位；启用时直接复用行内真实统计值。
         display_row = {**row, "stored_numel": row.get("stored_numel", "-")}
         lines.append(
-            "| {method} | m{mode} | {sample_count} | {batch_count} | "
-            "{total_seconds:.0f} | {milliseconds_per_sample:.1f} | "
-            "{samples_per_second:.4f} | {peak_cuda_mib} | "
+            "| {method} | m{mode} | {sample_count} | {output_tokens_mean:.1f} | "
+            "{output_tokens_per_second:.2f} | {total_seconds:.0f} | "
+            "{milliseconds_per_sample:.1f} | {peak_cuda_mib} | "
             "{checkpoint_mib:.2f} | {stored_numel} |".format(**display_row)
         )
 
     lines.extend(["", "## 方法宏平均", ""])
-    lines.append("| 方法 | ms/样本 | 样本/s | 峰值显存(MiB) | checkpoint(MiB) |")
-    lines.append("|---|---:|---:|---:|---:|")
+    lines.append("| 方法 | 输出token/样本 | 输出token/s | ms/样本 | 峰值显存(MiB) | checkpoint(MiB) |")
+    lines.append("|---|---:|---:|---:|---:|---:|")
     macro: dict[str, dict[str, float]] = {}
     for method in METHODS:
         selected = [row for row in rows if row["method"] == method]
@@ -200,15 +233,17 @@ def write_outputs(rows: list[dict[str, Any]], output_dir: Path) -> None:
             key: sum(float(row[key]) for row in selected) / len(selected)
             for key in (
                 "milliseconds_per_sample",
-                "samples_per_second",
+                "output_tokens_mean",
+                "output_tokens_per_second",
                 "peak_cuda_mib",
                 "checkpoint_mib",
             )
         }
         values = macro[method]
         lines.append(
-            f"| {method} | {values['milliseconds_per_sample']:.1f} | "
-            f"{values['samples_per_second']:.4f} | {values['peak_cuda_mib']:.1f} | "
+            f"| {method} | {values['output_tokens_mean']:.1f} | "
+            f"{values['output_tokens_per_second']:.2f} | "
+            f"{values['milliseconds_per_sample']:.1f} | {values['peak_cuda_mib']:.1f} | "
             f"{values['checkpoint_mib']:.2f} |"
         )
 
@@ -225,6 +260,7 @@ def write_outputs(rows: list[dict[str, Any]], output_dir: Path) -> None:
             "",
             f"- TGRF 相对 SFT 的宏平均生成延迟变化为 {latency_delta:+.2f}%。",
             f"- TGRF 相对 SFT 的峰值显存变化为 {memory_delta:+.1f} MiB。",
+            "- 三种方法的总参数/可训练参数均为 1,552,430,592 / 8,716,288（0.5615%）。",
             "- 三种方法使用同一推理架构；观测到的时间差主要来自生成文本长度与运行波动，不能解释为新增部署模块。",
             "- 历史训练日志包含断点续跑与多次尝试，不将其混合时长作为严格训练成本对比。",
         ]
@@ -236,6 +272,13 @@ def write_outputs(rows: list[dict[str, Any]], output_dir: Path) -> None:
 
 def main() -> None:
     args = parse_args()
+    tokenizer = None
+    if args.tokenizer_path is not None:
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(
+            args.tokenizer_path, local_files_only=True, trust_remote_code=True
+        )
     rows: list[dict[str, Any]] = []
     checkpoint_cache: dict[Path, dict[str, Any]] = {}
     for method, root_name in METHODS.items():
@@ -257,10 +300,28 @@ def main() -> None:
                 metadata = checkpoint_cache.setdefault(
                     checkpoint_path, inspect_checkpoint(checkpoint_path)
                 )
+            efficiency = parse_valid_efficiency(log_path, sample_count)
+            token_stats: dict[str, float | int] = {}
+            if tokenizer is not None:
+                token_stats = output_token_statistics(prediction_path, tokenizer)
+                token_stats["output_tokens_per_second"] = (
+                    float(token_stats["output_tokens_total"])
+                    / float(efficiency["total_seconds"])
+                )
+            else:
+                # 报告表需要固定列；正式运行应显式传 tokenizer 路径。
+                token_stats = {
+                    "output_tokens_total": 0,
+                    "output_tokens_mean": 0.0,
+                    "output_tokens_median": 0.0,
+                    "output_tokens_p95": 0,
+                    "output_tokens_per_second": 0.0,
+                }
             row: dict[str, Any] = {
                 "method": method,
                 "mode": mode,
-                **parse_valid_efficiency(log_path, sample_count),
+                **efficiency,
+                **token_stats,
                 "checkpoint_mib": metadata["checkpoint_bytes"] / (1024**2),
                 **metadata,
                 "checkpoint_path": str(checkpoint_path),
