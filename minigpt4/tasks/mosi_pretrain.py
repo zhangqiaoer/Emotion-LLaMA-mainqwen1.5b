@@ -106,7 +106,15 @@ class MOSIPretrainTask(BaseTask):
 
             with torch.cuda.amp.autocast(enabled=use_amp):
                 outputs = self.train_step(model, samples)
-                loss = outputs["loss"]
+                # MOSI-SFT/MTL 返回包含各分项损失的字典，而 TGRF、Standard-GRPO
+                # 等奖励优化分支历史上直接返回标量 loss。这里同时兼容两种协议，
+                # 避免父类训练循环升级为分项日志后破坏既有 GRPO 子类。
+                if isinstance(outputs, dict):
+                    loss = outputs["loss"]
+                    loss_components = outputs
+                else:
+                    loss = outputs
+                    loss_components = {}
 
             if use_amp:
                 scaler.scale(loss).backward()
@@ -129,7 +137,7 @@ class MOSIPretrainTask(BaseTask):
                 "counterfactual_loss",
                 "alignment_loss",
             ):
-                component = outputs.get(loss_name)
+                component = loss_components.get(loss_name)
                 if component is not None:
                     # reduction=none 时也统一记录 batch 均值，便于比较各损失量级。
                     metric_logger.update(
