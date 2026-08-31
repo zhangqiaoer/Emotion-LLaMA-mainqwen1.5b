@@ -1,3 +1,4 @@
+import logging
 import re
 
 import torch
@@ -29,6 +30,35 @@ class MOSIGRPOTask(MOSIPretrainTask):
         task.grpo_length_bonus = float(run_cfg.get("grpo_length_bonus", 0.02))
         task.grpo_similarity_scale = float(run_cfg.get("grpo_similarity_scale", 0.2))
         task.grpo_similarity_min_tokens = int(run_cfg.get("grpo_similarity_min_tokens", 3))
+        # 默认继续使用历史 Jaccard 奖励，只有显式指定 sentence_cosine 时才加载句向量模型，
+        # 从而保证既有 checkpoint 的训练配置和复现实验不受本次改动影响。
+        task.grpo_similarity_backend = str(
+            run_cfg.get("grpo_similarity_backend", "token_jaccard")
+        ).lower()
+        if task.grpo_similarity_backend not in {"token_jaccard", "sentence_cosine"}:
+            raise ValueError(
+                "grpo_similarity_backend 必须为 token_jaccard 或 sentence_cosine，"
+                f"当前值：{task.grpo_similarity_backend}"
+            )
+        task.grpo_sentence_embedding_model = str(
+            run_cfg.get(
+                "grpo_sentence_embedding_model",
+                "/home/zy/mywork/pretrainedModels/multilingual-e5-base",
+            )
+        )
+        task.grpo_sentence_embedding_device = str(
+            run_cfg.get("grpo_sentence_embedding_device", "cpu")
+        )
+        task.grpo_sentence_embedding_batch_size = int(
+            run_cfg.get("grpo_sentence_embedding_batch_size", 32)
+        )
+        task.grpo_sentence_embedding_max_length = int(
+            run_cfg.get("grpo_sentence_embedding_max_length", 256)
+        )
+        task.grpo_sentence_embedding_prefix = str(
+            run_cfg.get("grpo_sentence_embedding_prefix", "query: ")
+        )
+        task._sentence_embedding_model = None
         task.grpo_use_sentiment_reward = bool(run_cfg.get("grpo_use_sentiment_reward", True))
         task.grpo_use_format_reward = bool(run_cfg.get("grpo_use_format_reward", True))
         task.grpo_use_length_reward = bool(run_cfg.get("grpo_use_length_reward", True))
@@ -169,6 +199,17 @@ class MOSIGRPOTask(MOSIPretrainTask):
             missing_modes = [missing_modes] * len(labels)
 
         gt_answers = samples["answer"]
+        sentence_similarity_rewards = None
+        if (
+            self.grpo_use_similarity_reward
+            and self.grpo_similarity_backend == "sentence_cosine"
+        ):
+            # 一次批量编码当前 batch 的所有候选与参考描述，避免在内层循环逐句调用
+            # E5；函数内不保留跨 batch 缓存，防止长时间训练时内存持续增长。
+            sentence_similarity_rewards = self._build_sentence_similarity_rewards(
+                generated_groups, gt_answers, missing_modes
+            )
+
         rows = []
         for sample_idx, label in enumerate(labels):
             gt_fields = self._extract_target_fields(gt_answers[sample_idx])
@@ -201,18 +242,111 @@ class MOSIGRPOTask(MOSIPretrainTask):
 
                 # 4) Description similarity reward: compare generated target descriptions with GT.
                 if self.grpo_use_similarity_reward:
-                    sim_reward = 0.0
-                    for key in target_keys:
-                        if key in gt_fields and key in gen_fields:
-                            gt_tokens = self._description_tokens(gt_fields[key])
-                            gen_tokens = self._description_tokens(gen_fields[key])
-                            if len(gt_tokens) >= self.grpo_similarity_min_tokens and len(gen_tokens) >= self.grpo_similarity_min_tokens:
-                                sim_reward += self._simple_token_overlap(gt_tokens, gen_tokens)
+                    if sentence_similarity_rewards is not None:
+                        sim_reward = float(
+                            sentence_similarity_rewards[sample_idx, group_idx]
+                        )
+                    else:
+                        sim_reward = 0.0
+                        for key in target_keys:
+                            if key in gt_fields and key in gen_fields:
+                                gt_tokens = self._description_tokens(gt_fields[key])
+                                gen_tokens = self._description_tokens(gen_fields[key])
+                                if len(gt_tokens) >= self.grpo_similarity_min_tokens and len(gen_tokens) >= self.grpo_similarity_min_tokens:
+                                    sim_reward += self._simple_token_overlap(gt_tokens, gen_tokens)
                     reward += sim_reward * self.grpo_similarity_scale
 
                 rewards.append(reward)
             rows.append(rewards)
         return torch.tensor(rows, dtype=torch.float32)
+
+    def _get_sentence_embedding_model(self):
+        """按需加载冻结的多语言句向量编码器。"""
+        if self._sentence_embedding_model is None:
+            from sentence_transformers import SentenceTransformer
+
+            logging.info(
+                "Loading frozen sentence embedding reward model from %s on %s",
+                self.grpo_sentence_embedding_model,
+                self.grpo_sentence_embedding_device,
+            )
+            encoder = SentenceTransformer(
+                self.grpo_sentence_embedding_model,
+                device=self.grpo_sentence_embedding_device,
+                local_files_only=True,
+            )
+            encoder.max_seq_length = self.grpo_sentence_embedding_max_length
+            encoder.eval()
+            for parameter in encoder.parameters():
+                parameter.requires_grad_(False)
+            self._sentence_embedding_model = encoder
+        return self._sentence_embedding_model
+
+    def _build_sentence_similarity_rewards(
+        self, generated_groups, gt_answers, missing_modes
+    ):
+        """计算每个候选的多语言 sentence-embedding cosine 奖励。
+
+        Audio、Vision 与 Text 字段分别比较，再对当前缺失模态取均值，避免双缺失
+        模式仅因字段数量更多而获得更大的相似度奖励。cosine 被映射到 [0, 1]，
+        与历史 Jaccard 奖励保持一致的数值范围。
+        """
+        batch_size = len(gt_answers)
+        group_size = len(generated_groups)
+        scores = torch.zeros((batch_size, group_size), dtype=torch.float32)
+        counts = torch.zeros_like(scores)
+        records = []
+
+        gt_fields_per_sample = [
+            self._extract_target_fields(answer) for answer in gt_answers
+        ]
+        for sample_idx in range(batch_size):
+            target_keys = self._missing_mode_to_target_keys(
+                int(missing_modes[sample_idx])
+            )
+            gt_fields = gt_fields_per_sample[sample_idx]
+            for group_idx in range(group_size):
+                gen_fields = self._extract_target_fields(
+                    generated_groups[group_idx][sample_idx]
+                )
+                for key in target_keys:
+                    gt_text = gt_fields.get(key, "").strip()
+                    gen_text = gen_fields.get(key, "").strip()
+                    if gt_text and gen_text:
+                        records.append(
+                            (sample_idx, group_idx, gen_text, gt_text)
+                        )
+
+        if not records:
+            return scores
+
+        prefix = self.grpo_sentence_embedding_prefix
+        paired_texts = []
+        for _, _, gen_text, gt_text in records:
+            paired_texts.extend((prefix + gen_text, prefix + gt_text))
+
+        # 当前 batch 内去重可减少重复参考描述的编码；不建立全局缓存，避免内存泄漏。
+        unique_texts = list(dict.fromkeys(paired_texts))
+        encoder = self._get_sentence_embedding_model()
+        embeddings = encoder.encode(
+            unique_texts,
+            batch_size=self.grpo_sentence_embedding_batch_size,
+            convert_to_tensor=True,
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        ).detach().cpu()
+        embedding_by_text = {
+            text: embeddings[index] for index, text in enumerate(unique_texts)
+        }
+
+        for sample_idx, group_idx, gen_text, gt_text in records:
+            gen_embedding = embedding_by_text[prefix + gen_text]
+            gt_embedding = embedding_by_text[prefix + gt_text]
+            cosine = torch.dot(gen_embedding, gt_embedding).clamp(-1.0, 1.0)
+            scores[sample_idx, group_idx] += (cosine + 1.0) / 2.0
+            counts[sample_idx, group_idx] += 1.0
+
+        return scores / counts.clamp_min(1.0)
 
     def _missing_mode_to_target_keys(self, missing_mode):
         mapping = {

@@ -63,4 +63,12 @@ run:
   grpo_length_bonus: 0.02
   grpo_similarity_scale: 0.2
   grpo_similarity_min_tokens: 3
+  # 默认保留历史 token Jaccard；sentence cosine 实验由独立脚本显式覆盖，
+  # 这样旧实验的配置和数值不会因新增后端而改变。
+  grpo_similarity_backend: "token_jaccard"
+  grpo_sentence_embedding_model: "/home/zy/mywork/pretrainedModels/multilingual-e5-base"
+  grpo_sentence_embedding_device: "cpu"
+  grpo_sentence_embedding_batch_size: 32
+  grpo_sentence_embedding_max_length: 256
+  grpo_sentence_embedding_prefix: "query: "
   grpo_sft_coef: 0.05

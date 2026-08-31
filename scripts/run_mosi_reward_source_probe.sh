@@ -36,6 +36,12 @@ case "$METHOD" in
     IMAGINATION_ROOT="$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-v2grpo"
     DESCRIPTION_SOURCE="MOSI SPI-TGRF v2grpo validation-best generated descriptions"
     ;;
+  sentence_cosine)
+    # Sentence-cosine 仅替换 TGRF 的 semantic reward，其他训练协议与正式版一致。
+    # 接入同一冻结描述探针后，可与 Jaccard TGRF 做严格的任务信息性对照。
+    IMAGINATION_ROOT="$CKPT_ROOT/save_checkpoint-mosi-qwen1.5b-sentence-cosine"
+    DESCRIPTION_SOURCE="MOSI SPI-TGRF multilingual-E5 cosine validation-best generated descriptions"
+    ;;
   no_sentiment|no_similarity|no_format|no_length)
     # 四个变体直接复用早已训练完成的 reward-ablation checkpoint；
     # 本阶段只在相同冻结探针协议下测量描述信息性，不重跑 GRPO。
@@ -43,7 +49,7 @@ case "$METHOD" in
     DESCRIPTION_SOURCE="MOSI SPI-TGRF reward ablation ${METHOD} validation-best generated descriptions"
     ;;
   *)
-    fail "METHOD 必须为 sft、standard_grpo、tgrf、no_sentiment、no_similarity、no_format 或 no_length，当前值：${METHOD:-<empty>}"
+    fail "METHOD 必须为 sft、standard_grpo、tgrf、sentence_cosine、no_sentiment、no_similarity、no_format 或 no_length，当前值：${METHOD:-<empty>}"
     ;;
 esac
 
