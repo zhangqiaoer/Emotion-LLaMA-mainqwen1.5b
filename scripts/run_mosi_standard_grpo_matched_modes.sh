@@ -17,6 +17,9 @@ SEED="${SEED:-42}"
 PER_DEVICE_BATCH="${PER_DEVICE_BATCH:-1}"
 ACCUM_GRAD_ITERS="${ACCUM_GRAD_ITERS:-4}"
 ITERS_PER_EPOCH="${ITERS_PER_EPOCH:-2200}"
+# 多随机种子冒烟只跑 1 epoch，正式实验仍默认 5 epoch；通过环境变量覆盖，
+# 避免为了冒烟复制一份会逐渐漂移的 Standard-GRPO 配置。
+MAX_EPOCH="${MAX_EPOCH:-5}"
 SKIP_EXISTING="${SKIP_EXISTING:-1}"
 DRY_RUN="${DRY_RUN:-0}"
 
@@ -98,7 +101,7 @@ for mode in $MODE_ORDER; do
       run.min_lr=5e-7 \
       run.warmup_lr=5e-7 \
       run.weight_decay=0.05 \
-      run.max_epoch=5 \
+      run.max_epoch="$MAX_EPOCH" \
       run.num_workers=6 \
       run.iters_per_epoch="$ITERS_PER_EPOCH" \
       run.warmup_steps=100 \
