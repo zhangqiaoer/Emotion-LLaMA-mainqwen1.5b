@@ -10,10 +10,20 @@ from pathlib import Path
 
 
 def locate_result(root: Path, seed: int, method: str, mode: int) -> Path:
-    pattern = root / f"seed{seed}" / method / f"mode{mode}" / "20*" / "result" / "best_epoch_results.jsonl"
-    candidates = [Path(path) for path in glob.glob(str(pattern))]
+    result_root = root / f"seed{seed}" / method / f"mode{mode}" / "20*" / "result"
+    # 正式多 epoch 训练会冻结 best_epoch_results；1-epoch 冒烟只保留
+    # sample_results_valid_epoch0。两者内容结构相同，均可用于生成哈希审计。
+    patterns = [
+        result_root / "best_epoch_results.jsonl",
+        result_root / "sample_results_valid_epoch*.jsonl",
+    ]
+    candidates = [
+        Path(path)
+        for pattern in patterns
+        for path in glob.glob(str(pattern))
+    ]
     if not candidates:
-        raise FileNotFoundError(f"没有找到结果：{pattern}")
+        raise FileNotFoundError(f"没有找到 validation 逐样本结果：{result_root}")
     return max(candidates, key=lambda path: path.stat().st_mtime)
 
 
