@@ -21,7 +21,7 @@ def parse_args():
     parser.add_argument("--train-json", required=True)
     parser.add_argument("--valid-json", required=True)
     parser.add_argument("--tgrf-map", required=True)
-    parser.add_argument("--oracle-map", required=True)
+    parser.add_argument("--oracle-map", default="")
     parser.add_argument("--text-model", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--device", default="cuda")
@@ -176,26 +176,34 @@ def main():
     device = torch.device(args.device)
     train_records, valid_records = load_json(args.train_json), load_json(args.valid_json)
     tgrf_map = load_json(args.tgrf_map)["mapping"]
-    oracle_map = load_json(args.oracle_map)["mapping"]
+    oracle_map = load_json(args.oracle_map)["mapping"] if args.oracle_map else None
     train = build_split(train_records, tgrf_map)
     valid = build_split(valid_records, tgrf_map)
-    oracle_valid = build_split(valid_records, oracle_map)
-    if train[0] != [str(row["id"]) for row in train_records] or valid[0] != oracle_valid[0]:
+    oracle_valid = build_split(valid_records, oracle_map) if oracle_map else None
+    if train[0] != [str(row["id"]) for row in train_records]:
         raise ValueError("描述映射与数据样本未完整对齐")
+    if oracle_valid is not None and valid[0] != oracle_valid[0]:
+        raise ValueError("Oracle 描述映射与验证样本未完整对齐")
     tokenizer = AutoTokenizer.from_pretrained(args.text_model, local_files_only=True)
     encoder = AutoModel.from_pretrained(args.text_model, local_files_only=True).to(device).eval()
     for parameter in encoder.parameters():
         parameter.requires_grad_(False)
-    all_texts = train[1] + train[2] + train[3] + valid[1] + valid[2] + valid[3] + oracle_valid[2] + oracle_valid[3]
+    all_texts = train[1] + train[2] + train[3] + valid[1] + valid[2] + valid[3]
+    if oracle_valid is not None:
+        all_texts += oracle_valid[2] + oracle_valid[3]
     embeddings = encode(all_texts, tokenizer, encoder, device, args.batch_size)
     del encoder
-    sizes = [len(train[1]), len(train[2]), len(train[3]), len(valid[1]), len(valid[2]), len(valid[3]), len(oracle_valid[2]), len(oracle_valid[3])]
+    sizes = [len(train[1]), len(train[2]), len(train[3]), len(valid[1]), len(valid[2]), len(valid[3])]
+    if oracle_valid is not None:
+        sizes += [len(oracle_valid[2]), len(oracle_valid[3])]
     chunks, start = [], 0
     for size in sizes:
         chunks.append(embeddings[start : start + size]); start += size
     tr = (chunks[0], chunks[1], chunks[2], train[4])
     va = (chunks[3], chunks[4], chunks[5], valid[4])
-    oracle_audio, oracle_vision = chunks[6], chunks[7]
+    oracle_audio = oracle_vision = None
+    if oracle_valid is not None:
+        oracle_audio, oracle_vision = chunks[6], chunks[7]
     output_dir = Path(args.output_dir); output_dir.mkdir(parents=True, exist_ok=True)
     results = []
     for seed in [int(value) for value in args.seeds.split(",")]:
@@ -203,7 +211,9 @@ def main():
         for name, cls in (("direct", DirectHead), ("flat", FlatHead), ("sphf", SPHFHead)):
             model = cls(tr[0].shape[1]).to(device)
             best_dev = train_model(model, tr, seed, args, device)
-            controls = {"correct": (va[1], va[2]), "zero": (torch.zeros_like(va[1]), torch.zeros_like(va[2])), "oracle": (oracle_audio, oracle_vision)}
+            controls = {"correct": (va[1], va[2]), "zero": (torch.zeros_like(va[1]), torch.zeros_like(va[2]))}
+            if oracle_valid is not None:
+                controls["oracle"] = (oracle_audio, oracle_vision)
             for shuffle_seed in (42, 111, 1111):
                 permutation = torch.randperm(len(va[3]), generator=torch.Generator().manual_seed(shuffle_seed))
                 controls[f"shuffle_{shuffle_seed}"] = (va[1][permutation], va[2][permutation])
