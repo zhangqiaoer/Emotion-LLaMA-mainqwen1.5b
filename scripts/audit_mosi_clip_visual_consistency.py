@@ -61,8 +61,12 @@ def main():
             return_tensors="pt",
         )
         tokens = {key: value.to(device) for key, value in tokens.items()}
+        # Transformers 新版本的 get_text_features 可能返回模型输出结构体，
+        # 因此显式复现 CLIP 文本路径：pooler_output 再经过 text_projection。
+        text_outputs = model.text_model(**tokens, return_dict=True)
+        text_features = model.text_projection(text_outputs.pooler_output)
         text_rows.append(
-            F.normalize(model.get_text_features(**tokens).float(), dim=-1).cpu()
+            F.normalize(text_features.float(), dim=-1).cpu()
         )
     text = torch.cat(text_rows)
     correct = (vision * text).sum(dim=-1)
