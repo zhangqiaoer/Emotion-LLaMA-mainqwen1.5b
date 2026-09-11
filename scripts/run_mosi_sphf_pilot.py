@@ -72,7 +72,10 @@ def build_split(records, mapping):
         text.append(row["utterance"])
         audio.append(audio_text)
         vision.append(vision_text)
-        labels.append(float(row["label"]))
+        # MOSI 预处理文件把连续情感分数与离散情绪编码共同保存在 label 字典中；
+        # 本实验只使用 sentiment_score，避免误把 emo_code 当成回归目标。
+        label = row["label"]
+        labels.append(float(label["sentiment_score"] if isinstance(label, dict) else label))
     return ids, text, audio, vision, torch.tensor(labels, dtype=torch.float32)
 
 
