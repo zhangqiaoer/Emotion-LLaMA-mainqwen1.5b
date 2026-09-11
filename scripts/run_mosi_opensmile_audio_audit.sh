@@ -4,7 +4,7 @@ set -euo pipefail
 REPO=/home/zy/mywork/Emotion-LLaMA-mainqwen
 DATA=/home/zy/mywork/cmumosi-process
 WAV=/home/zy/mywork/MOSI/wav
-OUT=/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints/mosi_modality_consistency_audit/opensmile-audio-valid-seed42
+OUT=/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints/mosi_modality_consistency_audit/opensmile-pitch-only-valid-seed42
 mkdir -p "$OUT"
 
 # 第一步只依赖 OpenSMILE，在 CPU 上复现描述构造时使用的六项真实声学统计量。

@@ -9,14 +9,10 @@ from pathlib import Path
 import opensmile
 
 
-FEATURES = {
-    "pitch_mean": "F0final_sma_amean",
-    "pitch_std": "F0final_sma_stddevNorm",
-    "loudness_mean": "Loudness_sma3_amean",
-    "loudness_std": "Loudness_sma3_stddevNorm",
-    "hnr": "HNRdBACF_sma3nz_amean",
-    "spectral_flux": "spectralFlux_sma3_amean",
-}
+# 原描述生成脚本虽然声明了六个键，但在当前 ComParE_2016 Functionals
+# 配置中只有平均基频真实存在，其余五项会被 safe_get 写成 N/A。
+# 审计必须复现真实注入给描述模型的信息，不能事后改用相似但未注入的列。
+FEATURES = {"pitch_mean": "F0final_sma_amean"}
 
 
 def parse_args():
