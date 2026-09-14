@@ -39,6 +39,7 @@ def main():
     p.add_argument('--eval-limit',type=int,default=64)
     p.add_argument('--eval-only',action='store_true')
     p.add_argument('--policy-checkpoint',default='')
+    p.add_argument('--eval-max-new-tokens',type=int,default=160)
     a=p.parse_args(); out=Path(a.output); out.mkdir(parents=True,exist_ok=False)
     torch.set_num_threads(2)
     random.seed(42); np.random.seed(42); torch.manual_seed(42)
@@ -106,11 +107,11 @@ def main():
                 eos=[eos] if isinstance(eos,int) else eos
                 raw.update({'generated_token_count':len(tokens),'last_token_id':tokens[-1] if tokens else None,
                     'ended_with_eos':bool(tokens and tokens[-1] in eos),
-                    'hit_length_limit_without_eos':bool(len(tokens)>=160 and tokens[-1] not in eos)})
+                    'hit_length_limit_without_eos':bool(len(tokens)>=a.eval_max_new_tokens and tokens[-1] not in eos)})
                 return output
             model.llama_model.generate=traced_generate
             try:
-                generated=model.generate_from_samples(s,max_new_tokens=160,num_beams=1,do_sample=False)
+                generated=model.generate_from_samples(s,max_new_tokens=a.eval_max_new_tokens,num_beams=1,do_sample=False)
             finally:
                 model.llama_model.generate=original_generate
             pred,base=score(s,generated)

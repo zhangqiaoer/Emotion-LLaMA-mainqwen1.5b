@@ -6,6 +6,10 @@ ROOT=/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints
 BASE="$ROOT/mosi_absolute_benefit_0914"
 export CUDA_VISIBLE_DEVICES="${GPU_ID:?}" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=2
 PY=/home/zy/anaconda3/envs/qwensth/bin/python
+MAX_TOKENS="${MAX_TOKENS:-160}"
+# 非默认长度使用独立目录，保留原160-token结果用于配对比较。
+SUFFIX=""
+if [[ "$MAX_TOKENS" != 160 ]]; then SUFFIX="_tokens${MAX_TOKENS}"; fi
 for condition in ${CONDITIONS:?}; do
   EXTRA=()
   if [[ "$condition" != sft ]]; then
@@ -14,5 +18,6 @@ for condition in ${CONDITIONS:?}; do
   "$PY" -u scripts/run_mosi_benefit_policy.py --eval-only --eval-limit 259 --mode relative \
     --sft "$ROOT/mosi_generation_multiseed/seed111/sft/mode6/20260902153026/checkpoint_best.pth" \
     --source "$BASE/scorer_seed42" --scorer "$BASE/gate_fast_seed42/learned.pth" \
-    --output "$BASE/full_eval_${condition}" "${EXTRA[@]}"
+    --eval-max-new-tokens "$MAX_TOKENS" \
+    --output "$BASE/full_eval_${condition}${SUFFIX}" "${EXTRA[@]}"
 done
