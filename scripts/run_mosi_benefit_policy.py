@@ -37,6 +37,8 @@ def main():
     p.add_argument('--mode', choices=['relative','absolute'], required=True)
     p.add_argument('--steps',type=int,default=100)
     p.add_argument('--eval-limit',type=int,default=64)
+    p.add_argument('--eval-only',action='store_true')
+    p.add_argument('--policy-checkpoint',default='')
     a=p.parse_args(); out=Path(a.output); out.mkdir(parents=True,exist_ok=False)
     torch.set_num_threads(2)
     random.seed(42); np.random.seed(42); torch.manual_seed(42)
@@ -55,6 +57,14 @@ def main():
     if missing:
         raise RuntimeError('SFT缺少待训练参数: '+str(sorted(missing)[:20]))
     del ck
+    if a.policy_checkpoint:
+        if not a.eval_only:
+            raise ValueError('策略叠加权重仅用于独立评测，禁止误启动续训')
+        overlay=torch.load(a.policy_checkpoint,map_location='cpu',weights_only=False)['model']
+        if set(overlay)!=trainable:
+            raise ValueError('策略checkpoint参数集合与当前可训练参数不一致')
+        model.load_state_dict(overlay,strict=False)
+        del overlay
     assert not model.use_gated_sentiment_head
     # 评分器和句编码器放CPU且完全冻结；只在生成器上建立优化器。
     modelpath='/home/zy/mywork/pretrainedModels/multilingual-e5-base'
@@ -85,13 +95,36 @@ def main():
         model.eval(); rows=[]
         for i in range(len(devrecords)):
             s=sample(dv,i)
-            generated=model.generate_from_samples(s,max_new_tokens=160,num_beams=1,do_sample=False)
+            # 仅旁路记录原始生成token，不更改generate参数或输出内容。
+            raw={}
+            original_generate=model.llama_model.generate
+            def traced_generate(*args,**kwargs):
+                output=original_generate(*args,**kwargs)
+                seq=output.sequences if hasattr(output,'sequences') else output
+                tokens=seq[0].detach().cpu().tolist()
+                eos=kwargs.get('eos_token_id',[])
+                eos=[eos] if isinstance(eos,int) else eos
+                raw.update({'generated_token_count':len(tokens),'last_token_id':tokens[-1] if tokens else None,
+                    'ended_with_eos':bool(tokens and tokens[-1] in eos),
+                    'hit_length_limit_without_eos':bool(len(tokens)>=160 and tokens[-1] not in eos)})
+                return output
+            model.llama_model.generate=traced_generate
+            try:
+                generated=model.generate_from_samples(s,max_new_tokens=160,num_beams=1,do_sample=False)
+            finally:
+                model.llama_model.generate=original_generate
             pred,base=score(s,generated)
-            rows.append({'id':s['sample_id'][0],'description':generated[0],'prediction':float(pred[0]),'direct':float(base),'label':float(s['sentiment'][0])})
+            rows.append({'id':s['sample_id'][0],'description':generated[0],'prediction':float(pred[0]),'direct':float(base),'label':float(s['sentiment'][0]),**raw})
+            if (i+1)%25==0:
+                print(json.dumps({'eval_progress':i+1,'total':len(devrecords),'tag':tag}),flush=True)
         y=torch.tensor([r['label'] for r in rows]); yp=torch.tensor([r['prediction'] for r in rows])
         (out/(tag+'.json')).write_text(json.dumps({'scope':'内部校准子集诊断，不是独立测试，不用于选择训练步数','metrics':metrics(yp,y),'rows':rows},ensure_ascii=False,indent=2))
         print(json.dumps({'evaluation':tag,**metrics(yp,y)}),flush=True)
     (out/'config.json').write_text(json.dumps(vars(a),indent=2))
+    if a.eval_only:
+        evaluate('evaluation')
+        (out/'DONE').touch()
+        return
     evaluate('before')
     # 建模和基线评测后重新设置相同随机流，两组使用相同样本顺序。
     random.seed(42); np.random.seed(42); torch.manual_seed(42); torch.cuda.manual_seed_all(42)
