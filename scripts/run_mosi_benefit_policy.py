@@ -103,7 +103,10 @@ def main():
             pred,base=score(s,generated); label=float(s['sentiment'][0])
             errors=(pred-label).abs(); adv=advantages(errors,abs(float(base)-label),a.mode)
         # 使用有符号、按回答长度平均的策略NLL；本实验不是PPO clipped GRPO。
-        helper._switch_model_for_training(model); model.eval()
+        # 必须保持训练模式：eval+use_cache可能进入Unsloth原地推理归一化，破坏反向图。
+        helper._switch_model_for_training(model)
+        model.llama_model.config.use_cache = False
+        assert model.training and model.llama_model.training
         opt.zero_grad(); loss_value=0.
         for answer,weight in zip(generated,adv):
             item=dict(s); item['answer']=[answer]
@@ -112,7 +115,18 @@ def main():
             loss.backward(); loss_value+=float(loss.detach())
         norm=torch.nn.utils.clip_grad_norm_([v for v in model.parameters() if v.requires_grad],1.)
         if not torch.isfinite(norm): raise RuntimeError('梯度非有限')
+        # 首步核验非零梯度参数确实变化，而不只检查 backward 没报错。
+        changed_parameter = next((v for v in model.parameters() if v.requires_grad and
+                                  v.grad is not None and bool(v.grad.abs().max()>0)), None)
+        if changed_parameter is None:
+            raise RuntimeError('没有非零生成器梯度，拒绝把冒烟计为通过')
+        before_update = changed_parameter.detach().clone() if step == 0 else None
         opt.step()
+        if step == 0:
+            change = float((changed_parameter.detach()-before_update).abs().max())
+            if change == 0:
+                raise RuntimeError('优化器未改变生成器参数')
+            print(json.dumps({'gradient_check':'passed','parameter_max_change':change}),flush=True)
         assert all(v.grad is None for v in scorer.parameters())
         print(json.dumps({'step':step+1,'loss':loss_value,'grad_norm':float(norm),'utility':(abs(float(base)-label)-errors).tolist(),'advantages':adv.tolist()}),flush=True)
     torch.save({'model':{n:v.cpu() for n,v in model.state_dict().items() if n in trainable},'steps':a.steps,'mode':a.mode},out/'policy_final.pth')
