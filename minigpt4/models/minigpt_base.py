@@ -1875,6 +1875,7 @@ class MiniGPTBase(BaseModel):
         temperature=1.0,
         do_sample=False,
         stop_words_ids=None, 
+        assistant_prefixes=None,
     ):
         """
         Generate missing-modality semantic imagination text.
@@ -1901,6 +1902,29 @@ class MiniGPTBase(BaseModel):
         else:
             inputs_embeds = cond_embeds
             attention_mask = cond_atts
+
+        if assistant_prefixes is not None:
+            if len(assistant_prefixes) != bsz:
+                raise ValueError("assistant_prefixes batch size mismatch")
+            # 前缀是协议中的固定字段或模型自己的第一轮描述，
+            # 不包含任何真实描述/真实标签。它只约束生成格式。
+            old_padding_side = self.llama_tokenizer.padding_side
+            self.llama_tokenizer.padding_side = "left"
+            try:
+                prefix_tokens = self.llama_tokenizer(
+                    list(assistant_prefixes),
+                    return_tensors="pt",
+                    padding=True,
+                    add_special_tokens=False,
+                ).to(inputs_embeds.device)
+            finally:
+                self.llama_tokenizer.padding_side = old_padding_side
+            prefix_embeds = self.embed_tokens(prefix_tokens.input_ids)
+            inputs_embeds = torch.cat([inputs_embeds, prefix_embeds], dim=1)
+            attention_mask = torch.cat(
+                [attention_mask, prefix_tokens.attention_mask.to(attention_mask.dtype)],
+                dim=1,
+            )
 
 
 

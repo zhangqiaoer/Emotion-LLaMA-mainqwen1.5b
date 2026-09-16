@@ -6,6 +6,7 @@ import torch
 from minigpt4.datasets.datasets.meld_single import MELDSingleDataset,MODE_CONFIG
 from minigpt4.datasets.datasets.mosi import MOSIImaginationDataset
 from minigpt4.tasks.meld_single_sft import parse_emotion,MELDSingleSFTTask
+from minigpt4.tasks.meld_single_sft import MODE_DESCRIPTION_PREFIX
 from minigpt4.models.minigpt_base import build_suffix_supervision_weights
 
 assert MODE_CONFIG==MOSIImaginationDataset.MODE_CONFIG
@@ -22,6 +23,7 @@ for mode in range(7):
     assert sample['audio_feature'].shape==sample['vision_feature'].shape==(1,1024)
     assert sample['classification_sft'] and 'sentiment' not in sample
 assert parse_emotion('[Audio Description]: angry\n[Emotion]: neutral')==0
+assert set(MODE_DESCRIPTION_PREFIX)==set(range(7))
 for text in ['', 'neutral','[Emotion]: happy','[Emotion]: neutral\nextra','[Emotion]: joy\n[Emotion]: neutral']:
     assert parse_emotion(text)==-1,text
 metrics=MELDSingleSFTTask().after_evaluation([{'emos_gt':0,'emos_pred':-1}], 'unit',0)

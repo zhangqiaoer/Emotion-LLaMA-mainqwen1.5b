@@ -7,6 +7,13 @@ from minigpt4.common.registry import registry
 from minigpt4.tasks.mosi_pretrain import MOSIPretrainTask
 from minigpt4.datasets.datasets.meld_single import LABELS
 
+MODE_DESCRIPTION_PREFIX = {
+    0: '[Utterance]: ', 1: '[Utterance]: ',
+    2: '[Audio Description]: ', 3: '[Visual Description]: ',
+    4: '[Utterance]: ', 5: '[Utterance]: ',
+    6: '[Audio Description]: ',
+}
+
 
 def parse_emotion(text):
     matches=re.findall(r'^\s*\[Emotion\]\s*:\s*([a-z]+)\s*$',text.strip(),re.M|re.I)
@@ -19,9 +26,25 @@ def parse_emotion(text):
 @registry.register_task('meld_single_sft')
 class MELDSingleSFTTask(MOSIPretrainTask):
     def valid_step(self,model,samples):
-        # 分类评测不对不完整test描述计算误导性的teacher-forced loss。
-        generated=model.generate_from_samples(samples,max_new_tokens=self.val_max_new_tokens,
-            num_beams=1,do_sample=False,repetition_penalty=self.val_repetition_penalty)
+        # 两步都由同一模型自回归生成：先想象描述，再把该描述作为
+        # 前缀生成情绪。前缀不含GT，避免teacher-forcing泄漏，同时保证协议字段完整。
+        modes=[int(value) for value in samples['missing_mode']]
+        description_prefixes=[MODE_DESCRIPTION_PREFIX[mode] for mode in modes]
+        description_continuations=model.generate_from_samples(
+            samples,max_new_tokens=self.val_max_new_tokens,num_beams=1,do_sample=False,
+            repetition_penalty=self.val_repetition_penalty,
+            assistant_prefixes=description_prefixes)
+        descriptions=[]
+        for prefix,continuation in zip(description_prefixes,description_continuations):
+            # 第一轮如果自行接出情绪字段，仅保留它之前的想象描述。
+            descriptions.append(prefix+re.split(r'\n?\s*\[Emotion\]\s*:',continuation,1,
+                                                flags=re.I)[0].strip())
+        emotion_prefixes=[description.rstrip()+'\n[Emotion]: ' for description in descriptions]
+        emotion_continuations=model.generate_from_samples(
+            samples,max_new_tokens=8,num_beams=1,do_sample=False,
+            repetition_penalty=1.0,assistant_prefixes=emotion_prefixes)
+        generated=[prefix+continuation.strip() for prefix,continuation
+                   in zip(emotion_prefixes,emotion_continuations)]
         return [dict(sample_id=samples['sample_id'][i],feature_id=samples['feature_id'][i],
                      missing_mode=int(samples['missing_mode'][i]),generated=text,
                      emos_pred=parse_emotion(text),emos_gt=int(samples['emotion'][i]),
