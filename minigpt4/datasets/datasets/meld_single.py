@@ -47,7 +47,7 @@ class MELDSingleDataset(Dataset):
         instruction=(f'### Task: {core}\nOutput only these fields in this exact order: '
                      +', '.join([fields[k] for k in target]+['[Emotion]'])+'.\n'
                      +'Do not output explanations, role names, task text, examples, or any extra fields.\n'
-                     +'Generate the requested semantic descriptions.\nThen output [Emotion] as the final line, '
+                     +'Generate the requested semantic descriptions in English.\nThen output [Emotion] as the final line, '
                      +'using exactly one of: '+', '.join(LABELS)+'.')
         # test缺描述时只省略对应参考字段，绝不制造伪GT；分类评价仍保留全部样本。
         desc='\n'.join(f'{fields[k]}: {contents[k]}' for k in target if contents[k])

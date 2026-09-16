@@ -6,7 +6,7 @@ PY=/home/zy/anaconda3/envs/qwensth/bin/python
 : "${RUN_ROOT:?必须提供独立RUN_ROOT}"
 : "${GPU_ID:=2}" "${MODE_ORDER:=2 3}" "${SMOKE:=0}"
 : "${SMOKE_ITERS:=2}" "${SMOKE_TRAIN_LIMIT:=8}" "${SMOKE_VALID_LIMIT:=4}"
-: "${MIN_VALID_RATE:=0.01}"
+: "${MIN_VALID_RATE:=0.50}"
 export CUDA_VISIBLE_DEVICES="$GPU_ID" PYTHONNOUSERSITE=1
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 cd "$ROOT"

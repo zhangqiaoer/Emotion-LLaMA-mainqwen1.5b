@@ -25,13 +25,23 @@ def parse_emotion(text):
 
 @registry.register_task('meld_single_sft')
 class MELDSingleSFTTask(MOSIPretrainTask):
+    @classmethod
+    def setup_task(cls,cfg):
+        task=super().setup_task(cfg)
+        task.val_desc_max_new_tokens=int(
+            cfg.run_cfg.get('val_desc_max_new_tokens',96)
+        )
+        if task.val_desc_max_new_tokens < 8:
+            raise ValueError('val_desc_max_new_tokens must be >= 8')
+        return task
+
     def valid_step(self,model,samples):
         # 两步都由同一模型自回归生成：先想象描述，再把该描述作为
         # 前缀生成情绪。前缀不含GT，避免teacher-forcing泄漏，同时保证协议字段完整。
         modes=[int(value) for value in samples['missing_mode']]
         description_prefixes=[MODE_DESCRIPTION_PREFIX[mode] for mode in modes]
         description_continuations=model.generate_from_samples(
-            samples,max_new_tokens=self.val_max_new_tokens,num_beams=1,do_sample=False,
+            samples,max_new_tokens=self.val_desc_max_new_tokens,num_beams=1,do_sample=False,
             repetition_penalty=self.val_repetition_penalty,
             assistant_prefixes=description_prefixes)
         descriptions=[]

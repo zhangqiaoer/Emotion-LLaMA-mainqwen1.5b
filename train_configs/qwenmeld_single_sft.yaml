@@ -47,5 +47,6 @@ run:
   monitor: agg_metrics
   monitor_mode: max
   val_max_new_tokens: 256
+  val_desc_max_new_tokens: 96
   # 结构字段已在 prompt 中出现，重复惩罚会错误压制 [Emotion] 的生成。
   val_repetition_penalty: 1.0
