@@ -6,6 +6,7 @@ import torch
 from minigpt4.datasets.datasets.meld_single import MELDSingleDataset,MODE_CONFIG
 from minigpt4.datasets.datasets.mosi import MOSIImaginationDataset
 from minigpt4.tasks.meld_single_sft import parse_emotion,MELDSingleSFTTask
+from minigpt4.models.minigpt_base import build_suffix_supervision_weights
 
 assert MODE_CONFIG==MOSIImaginationDataset.MODE_CONFIG
 path='/home/zy/mywork/MELD/single_sft_v1/train.json'
@@ -25,4 +26,14 @@ for text in ['', 'neutral','[Emotion]: happy','[Emotion]: neutral\nextra','[Emot
     assert parse_emotion(text)==-1,text
 metrics=MELDSingleSFTTask().after_evaluation([{'emos_gt':0,'emos_pred':-1}], 'unit',0)
 assert metrics['Accuracy']==0 and metrics['Weighted_F1']==0 and metrics['invalid_rate']==1
-print('PASS: seven modes / no description or history leakage / strict parser / invalid metrics')
+
+# 末尾情绪字段必须唯一命中，且描述 token 仍保持基础权重。
+ids=torch.tensor([[10,11,20,21,22,99], [12,13,20,21,23,99]])
+weights=build_suffix_supervision_weights(ids,[20,21],12.0)
+assert weights.tolist()==[[1,1,12,12,12,12],[1,1,12,12,12,12]]
+try:
+    build_suffix_supervision_weights(torch.tensor([[20,21,20,21]]),[20,21],12.0)
+    raise AssertionError('duplicate marker must fail')
+except ValueError:
+    pass
+print('PASS: seven modes / no leakage / strict parser / invalid metrics / weighted emotion suffix')

@@ -205,6 +205,9 @@ class MiniGPTv2(MiniGPTBase):
             "gated_separate_imagination_encoding", False
         )
         gated_negative_strategy = cfg.get("gated_negative_strategy", "roll")
+        classification_emotion_token_weight = cfg.get(
+            "classification_emotion_token_weight", 1.0
+        )
 
         model = cls(
             vit_model=vit_model,
@@ -242,6 +245,9 @@ class MiniGPTv2(MiniGPTBase):
                 gated_separate_imagination_encoding
             ),
             gated_negative_strategy=gated_negative_strategy,
+            classification_emotion_token_weight=(
+                classification_emotion_token_weight
+            ),
         )
 
         # 分阶段 checkpoint 只保存当阶段可训练参数。依次恢复 Direct、关系门控，

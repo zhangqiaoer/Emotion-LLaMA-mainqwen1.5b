@@ -14,6 +14,37 @@ from transformers import StoppingCriteria, StoppingCriteriaList
 from minigpt4.conversation.conversation import StoppingCriteriaSub
 
 
+def build_suffix_supervision_weights(target_ids, marker_ids, suffix_weight):
+    """为结构化答案的末尾任务字段构造 token 权重。
+
+    MELD 的描述通常远长于情绪标签；若所有 token 等权，生成损失
+    会主要优化描述。这里从唯一的 [Emotion]: 开始加权，不改变
+    “先生成描述、后生成情绪”的自回归接口。
+    """
+    if suffix_weight < 1.0:
+        raise ValueError("suffix_weight must be >= 1")
+    marker = [int(value) for value in marker_ids]
+    if not marker:
+        raise ValueError("empty supervision marker")
+    weights = (target_ids != -100).to(dtype=torch.float32)
+    for row_index, row in enumerate(target_ids):
+        values = row.tolist()
+        starts = [
+            start
+            for start in range(0, len(values) - len(marker) + 1)
+            if values[start : start + len(marker)] == marker
+        ]
+        if len(starts) != 1:
+            raise ValueError(
+                "expected exactly one [Emotion] marker in target, "
+                f"got {len(starts)} at batch row {row_index}"
+            )
+        start = starts[0]
+        valid_end = int((row != -100).sum().item())
+        weights[row_index, start:valid_end] = float(suffix_weight)
+    return weights
+
+
 class Attention(nn.Module):
     def __init__(self, output_dim, layers='256,128', dropout=0.3):
         super(Attention, self).__init__()
@@ -303,6 +334,7 @@ class MiniGPTBase(BaseModel):
         gated_export_oracle_diagnostics=False,
         gated_separate_imagination_encoding=False,
         gated_negative_strategy="roll",
+        classification_emotion_token_weight=1.0,
        
     ):
         super().__init__()
@@ -330,6 +362,12 @@ class MiniGPTBase(BaseModel):
         self.max_txt_len = max_txt_len
         self.max_context_len = max_context_len
         self.end_sym = end_sym
+        # 默认为 1，保证所有旧 MOSI/MOSEI/SIMS 实验数学行为不变。
+        self.classification_emotion_token_weight = float(
+            classification_emotion_token_weight
+        )
+        if self.classification_emotion_token_weight < 1.0:
+            raise ValueError("classification_emotion_token_weight must be >= 1")
 
         self.prompt_template = prompt_template
         self.prompt_list = []
@@ -1192,7 +1230,44 @@ class MiniGPTBase(BaseModel):
         if classification_sft:
             if self.use_gated_sentiment_head:
                 raise ValueError("MELD分类SFT不得启用情感回归门控头")
-            return {"loss": gen_loss}
+            marker_ids = self.llama_tokenizer(
+                "[Emotion]:", add_special_tokens=False
+            ).input_ids
+            part_weights = build_suffix_supervision_weights(
+                part_targets,
+                marker_ids,
+                self.classification_emotion_token_weight,
+            ).to(outputs.logits.device)
+            token_weights = torch.zeros_like(targets, dtype=torch.float32)
+            for row_index, input_len in enumerate(input_lens):
+                start = int(input_len) + bos_offset
+                token_weights[
+                    row_index, start : start + part_weights.shape[1]
+                ] = part_weights[row_index]
+
+            # Causal LM 在 t-1 位预测 t 位标签，权重必须做同样的 shift。
+            shift_logits = outputs.logits[:, :-1, :].contiguous().float()
+            shift_targets = targets[:, 1:].contiguous()
+            shift_weights = token_weights[:, 1:].contiguous()
+            token_loss = F.cross_entropy(
+                shift_logits.view(-1, shift_logits.shape[-1]),
+                shift_targets.view(-1),
+                ignore_index=-100,
+                reduction="none",
+            ).view_as(shift_targets)
+            weighted_sum = (token_loss * shift_weights).sum(dim=1)
+            weight_sum = shift_weights.sum(dim=1).clamp_min(1.0)
+            sample_loss = weighted_sum / weight_sum
+            if reduction == "none":
+                classification_loss = sample_loss
+            elif reduction == "sum":
+                classification_loss = sample_loss.sum()
+            else:
+                classification_loss = sample_loss.mean()
+            return {
+                "loss": classification_loss,
+                "description_loss": gen_loss,
+            }
         #gen_loss = outputs.loss
 
         # ---------- 2. Semantic Representation ----------

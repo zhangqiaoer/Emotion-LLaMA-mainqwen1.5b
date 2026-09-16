@@ -13,6 +13,8 @@ model:
   lora_alpha: 16
   low_resource: False
   use_gated_sentiment_head: False
+  # 描述 token 远多于七分类标签；加权末尾字段，保证模型真正学会输出情绪。
+  classification_emotion_token_weight: 12.0
 datasets:
   meld_single:
     batch_size: 4
@@ -45,4 +47,5 @@ run:
   monitor: agg_metrics
   monitor_mode: max
   val_max_new_tokens: 256
-  val_repetition_penalty: 1.15
+  # 结构字段已在 prompt 中出现，重复惩罚会错误压制 [Emotion] 的生成。
+  val_repetition_penalty: 1.0
