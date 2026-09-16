@@ -1,0 +1,11 @@
+datasets:
+  meld_single:
+    data_type: text
+    build_info:
+      train_json: /home/zy/mywork/MELD/single_sft_v1/train.json
+      valid_json: /home/zy/mywork/MELD/single_sft_v1/valid.json
+      test_json: /home/zy/mywork/MELD/single_sft_v1/test.json
+      missing_mode: 2
+      train_limit: 0
+      valid_limit: 0
+      test_limit: 0

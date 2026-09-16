@@ -1184,6 +1184,15 @@ class MiniGPTBase(BaseModel):
         if not self.llama_model_supports_loss_reduction:
             gen_loss = self._compute_causal_lm_loss(outputs.logits, targets, reduction)
         # ---------- 1. Generation Loss (文本生成的 Loss 保持不变) ----------
+        # MELD单句第一阶段与MOSI-SFT使用相同生成loss；七分类标签不是连续分数。
+        # 显式分支避免读取无意义的sentiment伪标签，旧MOSI路径完全不变。
+        classification_sft = samples.get("classification_sft", False)
+        if torch.is_tensor(classification_sft):
+            classification_sft = bool(classification_sft.all().item())
+        if classification_sft:
+            if self.use_gated_sentiment_head:
+                raise ValueError("MELD分类SFT不得启用情感回归门控头")
+            return {"loss": gen_loss}
         #gen_loss = outputs.loss
 
         # ---------- 2. Semantic Representation ----------
