@@ -14,7 +14,7 @@ model:
   low_resource: False
   use_gated_sentiment_head: False
   # 描述 token 远多于七分类标签；加权末尾字段，保证模型真正学会输出情绪。
-  classification_emotion_token_weight: 12.0
+  classification_emotion_token_weight: 4.0
 datasets:
   meld_single:
     batch_size: 4
