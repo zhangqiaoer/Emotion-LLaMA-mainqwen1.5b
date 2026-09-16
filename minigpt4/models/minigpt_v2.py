@@ -58,6 +58,7 @@ class MiniGPTv2(MiniGPTBase):
             gated_export_oracle_diagnostics=False,
             gated_separate_imagination_encoding=False,
             gated_negative_strategy="roll",
+            classification_emotion_token_weight=1.0,
     ):
         # lora_target_modules = ["q_proj", "v_proj"]
         # lora_r=128
@@ -98,6 +99,9 @@ class MiniGPTv2(MiniGPTBase):
                 gated_separate_imagination_encoding
             ),
             gated_negative_strategy=gated_negative_strategy,
+            classification_emotion_token_weight=(
+                classification_emotion_token_weight
+            ),
         )
 
         #img_f_dim = self.visual_encoder.num_features * 4
