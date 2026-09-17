@@ -317,6 +317,11 @@ class MiniGPTBase(BaseModel):
         lora_target_modules=["q_proj", "v_proj"],
         lora_alpha=16,
         lora_dropout=0.05,
+        use_spi_sft_head=False,
+        spi_head_hidden_dim=256,
+        spi_head_dropout=0.1,
+        spi_lambda_reg=1.0,
+        spi_score_bound=3.0,
         use_gated_sentiment_head=False,
         gated_hidden_dim=256,
         gated_dropout=0.1,
@@ -415,8 +420,32 @@ class MiniGPTBase(BaseModel):
         self.audio_proj = nn.Linear(1024, hidden_size)
         self.vision_proj = nn.Linear(1024, hidden_size)
 
+        # SPI-SFT 新主路线：语言模型只生成缺失模态描述，独立回归头从
+        # 描述末端 <|im_end|> 表示预测连续情感分数。开关默认关闭，旧实验
+        # 继续使用原始“描述+文本分数”或 gated 分支，不受本实现影响。
+        self.use_spi_sft_head = bool(use_spi_sft_head)
+        self.spi_lambda_reg = float(spi_lambda_reg)
+        self.spi_score_bound = float(spi_score_bound)
+        if self.spi_lambda_reg < 0:
+            raise ValueError("spi_lambda_reg must be non-negative")
+        if self.spi_score_bound <= 0:
+            raise ValueError("spi_score_bound must be positive")
+        self.spi_regression_head = None
+        if self.use_spi_sft_head:
+            self.spi_regression_head = nn.Sequential(
+                nn.LayerNorm(hidden_size),
+                nn.Linear(hidden_size, spi_head_hidden_dim),
+                nn.GELU(),
+                nn.Dropout(spi_head_dropout),
+                nn.Linear(spi_head_hidden_dim, 1),
+            )
+
         # 新路线默认关闭，因此旧 YAML、旧 checkpoint 和原论文实验保持原行为。
         self.use_gated_sentiment_head = use_gated_sentiment_head
+        if self.use_spi_sft_head and self.use_gated_sentiment_head:
+            raise ValueError(
+                "SPI-SFT head and gated sentiment head are mutually exclusive"
+            )
         self.gated_sentiment_head = None
         self.gated_training_stage = gated_training_stage
         self.gated_lambda_sent = gated_lambda_sent
@@ -535,6 +564,22 @@ class MiniGPTBase(BaseModel):
         # self.text_contrast_proj = nn.Linear(hidden_size, 256)
         # self.itc_temp = nn.Parameter(torch.ones([]) * 0.07) # 温度参数
         # self.lambda_itc = 0.1 # 对比损失权重
+    def configure_spi_trainable_parameters(self):
+        """SPI-SFT 只开放 LoRA、模态适配、缺失状态与连续回归头。"""
+        if not self.use_spi_sft_head:
+            return
+        allowed_fragments = (
+            "lora_",
+            "audio_proj.",
+            "vision_proj.",
+            "mask_embed.",
+            "spi_regression_head.",
+        )
+        for name, parameter in self.named_parameters():
+            parameter.requires_grad = any(
+                fragment in name for fragment in allowed_fragments
+            )
+
     def configure_gated_trainable_parameters(self):
         """按阶段控制参数，确保 residual-only 的增益可被严格归因。"""
         if not self.use_gated_sentiment_head:
@@ -708,7 +753,13 @@ class MiniGPTBase(BaseModel):
                 text = text.split(sep)[-1]
 
         lines = []
-        allowed_prefixes = ("[Utterance]:", "[Audio Description]:", "[Visual Description]:", "[Sentiment Score]:")
+        allowed_prefixes = (
+            "[Utterance]:",
+            "[Semantic Description]:",
+            "[Audio Description]:",
+            "[Visual Description]:",
+            "[Sentiment Score]:",
+        )
         for line in text.splitlines():
             line = line.strip()
             if line.startswith(allowed_prefixes):
@@ -1093,6 +1144,27 @@ class MiniGPTBase(BaseModel):
         mask = mask.unsqueeze(-1).to(hidden_states.dtype)
         return (hidden_states * mask).sum(dim=1) / mask.sum(dim=1).clamp_min(1.0)
 
+    @staticmethod
+    def _last_supervised_hidden(hidden_states, targets):
+        """提取每条描述最后一个受监督 token（即 <|im_end|>）的表示。"""
+        supervised = targets.ne(-100)
+        if not bool(supervised.any(dim=1).all()):
+            raise ValueError("SPI-SFT requires at least one description token per sample")
+        reversed_offset = supervised.flip(dims=[1]).long().argmax(dim=1)
+        last_index = supervised.size(1) - 1 - reversed_offset
+        batch_index = torch.arange(hidden_states.size(0), device=hidden_states.device)
+        return hidden_states[batch_index, last_index]
+
+    def _spi_score(self, description_repr):
+        """将描述表示映射到数据集允许的连续情感区间。"""
+        if self.spi_regression_head is None:
+            raise RuntimeError("SPI-SFT regression head is not enabled")
+        head_dtype = next(self.spi_regression_head.parameters()).dtype
+        raw_score = self.spi_regression_head(
+            description_repr.to(head_dtype)
+        ).squeeze(-1)
+        return self.spi_score_bound * torch.tanh(raw_score)
+
     def _encode_gated_descriptions_separately(self, descriptions):
         """在不含可见模态上下文的序列中编码想象描述。"""
         cleaned = [
@@ -1332,6 +1404,32 @@ class MiniGPTBase(BaseModel):
         counterfactual_loss = None
         alignment_loss = None
 
+        if self.use_spi_sft_head:
+            description_answers = samples.get("description_answer")
+            if description_answers is None:
+                raise KeyError(
+                    "SPI-SFT training requires samples['description_answer']"
+                )
+            if any("[Sentiment Score]" in str(text) for text in samples["answer"]):
+                raise ValueError(
+                    "SPI-SFT answer must contain descriptions only; set "
+                    "include_sentiment_in_answer=false"
+                )
+
+            # 训练时使用 teacher-forcing 描述末端的 <|im_end|> 隐状态；
+            # CE 建立语言表达能力，MSE 建立连续情感度量拓扑。
+            terminal_repr = self._last_supervised_hidden(hidden_states, targets)
+            spi_pred = self._spi_score(terminal_repr)
+            sentiment_per_sample = F.mse_loss(
+                spi_pred, sentiment_labels, reduction="none"
+            )
+            sentiment_loss = self._reduce_sample_loss(
+                sentiment_per_sample, reduction
+            )
+            description_loss = gen_loss
+            total_loss = description_loss + self.spi_lambda_reg * sentiment_loss
+            emos_pred = spi_pred
+
         if self.use_gated_sentiment_head:
             description_answers = samples.get("description_answer")
             if description_answers is None:
@@ -1545,6 +1643,14 @@ class MiniGPTBase(BaseModel):
                     "consistency_loss": consistency_loss,
                 }
             )
+        if self.use_spi_sft_head:
+            result.update(
+                {
+                    "sentiment_loss": sentiment_loss,
+                    "description_loss": description_loss,
+                    "prediction_source": "spi_description_head",
+                }
+            )
         if counterfactual_loss is not None:
             result["counterfactual_loss"] = counterfactual_loss
         if alignment_loss is not None:
@@ -1555,6 +1661,65 @@ class MiniGPTBase(BaseModel):
             result["oracle_normal_gate"] = gated_outputs["gate"]
             result["oracle_shuffled_gate"] = oracle_shuffled_outputs["gate"]
         return result
+
+    @torch.no_grad()
+    def predict_spi_sentiment(self, samples, generated_descriptions):
+        """重新编码模型生成的描述，并由 SPI 回归头输出连续分数。"""
+        if not self.use_spi_sft_head:
+            raise RuntimeError("SPI-SFT regression head is not enabled")
+
+        descriptions = [
+            str(text).strip() or "[No reliable missing-modality description]"
+            for text in generated_descriptions
+        ]
+        inference_samples = dict(samples)
+        inference_samples["answer"] = descriptions
+        inference_samples["description_answer"] = descriptions
+
+        (
+            cond_embeds,
+            cond_atts,
+            regress_embeds,
+            regress_atts,
+            part_targets,
+            _,
+        ) = self.preparing_embedding(inference_samples)
+        inputs_embeds, attention_mask, input_lens = self.concat_emb_input_output(
+            cond_embeds, cond_atts, regress_embeds, regress_atts
+        )
+
+        bos_offset = 0
+        if self.llama_tokenizer.bos_token_id is not None:
+            bos = torch.ones_like(part_targets[:, :1]) * self.llama_tokenizer.bos_token_id
+            inputs_embeds = torch.cat([self.embed_tokens(bos), inputs_embeds], dim=1)
+            attention_mask = torch.cat([cond_atts[:, :1], attention_mask], dim=1)
+            bos_offset = 1
+
+        pseudo_targets = torch.full(
+            attention_mask.shape,
+            -100,
+            dtype=torch.long,
+            device=attention_mask.device,
+        )
+        for index, target in enumerate(part_targets):
+            start = int(input_lens[index]) + bos_offset
+            pseudo_targets[index, start : start + len(target)] = target
+
+        with self.maybe_autocast():
+            outputs = self.llama_model(
+                inputs_embeds=inputs_embeds,
+                attention_mask=attention_mask,
+                return_dict=True,
+                labels=None,
+                output_hidden_states=True,
+            )
+        terminal_repr = self._last_supervised_hidden(
+            outputs.hidden_states[-1], pseudo_targets
+        )
+        return {
+            "final_pred": self._spi_score(terminal_repr),
+            "generated_descriptions": descriptions,
+        }
 
     @torch.no_grad()
     def predict_gated_sentiment(self, samples, generated_descriptions):

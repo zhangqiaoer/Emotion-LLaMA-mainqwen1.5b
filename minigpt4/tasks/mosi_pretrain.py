@@ -188,13 +188,21 @@ class MOSIPretrainTask(BaseTask):
                     temperature=getattr(self, "val_temperature", 0.9),
                 )
 
-                # gated V2 必须使用模型自己生成的描述做第二次前向，
-                # 不能使用上面 teacher-forcing 前向中的 GT 描述预测验证指标。
+                # SPI-SFT 与 gated V2 都必须使用模型自己生成的描述做第二次
+                # 前向；验证主指标不得读取 teacher-forcing 的 GT 描述表示。
+                use_spi_sentiment = bool(
+                    getattr(model, "use_spi_sft_head", False)
+                )
                 use_gated_sentiment = bool(
                     getattr(model, "use_gated_sentiment_head", False)
                 )
+                spi_predictions = None
                 gated_predictions = None
-                if use_gated_sentiment:
+                if use_spi_sentiment:
+                    spi_predictions = model.predict_spi_sentiment(
+                        samples, generated
+                    )
+                elif use_gated_sentiment:
                     gated_predictions = model.predict_gated_sentiment(
                         samples, generated
                     )
@@ -205,7 +213,9 @@ class MOSIPretrainTask(BaseTask):
                 )
                 for i in range(len(generated)):
                     gen_text = generated[i]
-                    if use_gated_sentiment:
+                    if use_spi_sentiment:
+                        gen_text = spi_predictions["generated_descriptions"][i]
+                    elif use_gated_sentiment:
                         # external 模式下 Direct 自己生成的文本不会参与融合；
                         # 指标与样本文件必须记录真正送入 gate 的 TGRF 描述。
                         gen_text = gated_predictions["generated_descriptions"][i]
@@ -213,7 +223,12 @@ class MOSIPretrainTask(BaseTask):
                     # --- 核心：从生成文本中解析 [Sentiment Score] ---
                     pred_score = 0.0  # 默认值（解析失败时用）
                     parse_success = False
-                    if use_gated_sentiment:
+                    if use_spi_sentiment:
+                        pred_score = float(
+                            spi_predictions["final_pred"][i].detach().cpu().item()
+                        )
+                        parse_success = math.isfinite(pred_score)
+                    elif use_gated_sentiment:
                         pred_score = float(
                             gated_predictions["final_pred"][i].detach().cpu().item()
                         )
@@ -231,8 +246,8 @@ class MOSIPretrainTask(BaseTask):
 
                     # 获取真实标签
                     gt_score = samples["sentiment"][i].item()
-                    if use_gated_sentiment:
-                        # gated 主指标来自生成描述的第二次前向，不记录含 GT 描述的 head。
+                    if use_spi_sentiment or use_gated_sentiment:
+                        # 主指标来自生成描述的第二次前向，不记录含 GT 描述的 head。
                         head_pred = pred_score
                     else:
                         head_pred = float(emos_pred_head[i].item()) if hasattr(emos_pred_head[i], 'item') else float(emos_pred_head[i])
@@ -253,6 +268,8 @@ class MOSIPretrainTask(BaseTask):
                         "sent_gt": gt_score,
                         "parse_success": parse_success
                     }
+                    if use_spi_sentiment:
+                        result["prediction_source"] = "spi_generated_description_head"
                     if use_gated_sentiment:
                         result.update(
                             {

@@ -35,6 +35,7 @@ class MOSIImaginationDataset(Dataset):
         vision_feat_dir=None,
         include_sentiment_in_answer=True,
         external_description_path=None,
+        use_dynamic_spi_prompt=False,
     ):
 
         assert missing_mode in self.MODE_CONFIG
@@ -56,6 +57,9 @@ class MOSIImaginationDataset(Dataset):
         # 旧实验默认仍生成描述和分数；gated V2 会关闭该选项，
         # 让语言模型只学习描述，情感分数交给独立回归头。
         self.include_sentiment_in_answer = include_sentiment_in_answer
+        # 新 SPI-SFT 路线使用按缺失状态定制的任务说明。默认关闭，保证
+        # 历史 checkpoint 的 prompt 与监督文本完全不变。
+        self.use_dynamic_spi_prompt = bool(use_dynamic_spi_prompt)
         # 双 checkpoint 阶段离线保存 TGRF 的想象描述。训练 Direct+Residual
         # 时按 sample_id 读取这些描述，避免同时把两套 1.5B 模型放入显存。
         self.external_descriptions = {}
@@ -80,7 +84,11 @@ class MOSIImaginationDataset(Dataset):
 
             output_fields = []
             if "text" in target:
-                output_fields.append("[Utterance]")
+                output_fields.append(
+                    "[Semantic Description]"
+                    if self.use_dynamic_spi_prompt
+                    else "[Utterance]"
+                )
             if "audio" in target:
                 output_fields.append("[Audio Description]")
             if "vision" in target:
@@ -88,14 +96,57 @@ class MOSIImaginationDataset(Dataset):
             if self.include_sentiment_in_answer:
                 output_fields.append("[Sentiment Score]")
 
-            # 针对不同模式生成高度精准的指令
-            if self.missing_mode == 0:
+            # 新路线严格沿用仓库既有模式编号：m4=仅视觉可见，m5=仅音频可见。
+            # 指令只要求恢复任务相关语义，不声称重建原始声学或视觉信号。
+            dynamic_tasks = {
+                0: (
+                    "Describe the utterance semantics, vocal affect, and facial "
+                    "affect conveyed by all observed modalities."
+                ),
+                1: (
+                    "Infer the missing utterance-level semantic intent and its "
+                    "affective implication from the observed vocal tone and facial expressions."
+                ),
+                2: (
+                    "Infer the missing vocal tone and acoustic affect from the "
+                    "observed transcript and facial expressions."
+                ),
+                3: (
+                    "Infer the missing facial expressions and visual affect from "
+                    "the observed transcript and vocal tone."
+                ),
+                4: (
+                    "Infer the missing utterance-level semantic intent and vocal "
+                    "affect using only the observed facial expressions."
+                ),
+                5: (
+                    "Infer the missing utterance-level semantic intent and facial "
+                    "affect using only the observed vocal tone."
+                ),
+                6: (
+                    "Infer the missing vocal affect and facial expressions using "
+                    "only the observed transcript."
+                ),
+            }
+            if self.use_dynamic_spi_prompt:
+                core_task = dynamic_tasks[self.missing_mode]
+            elif self.missing_mode == 0:
                 core_task = "Reconstruct the descriptions for ALL modalities (Text, Audio, Vision) based on the input features."
             else:
                 core_task = f"Imagine and generate the MISSING descriptions for: {', '.join(target)}."
 
+            missing_modes = [
+                name.title()
+                for name in ("text", "audio", "vision")
+                if name not in self.mode_cfg["visible"]
+            ]
+            status_line = ""
+            if self.use_dynamic_spi_prompt:
+                missing_text = ", ".join(missing_modes) if missing_modes else "None"
+                status_line = f"Missing Modalities: {missing_text}\n"
+
             instr_parts = [
-                f"### Task: {core_task}\n"
+                f"{status_line}### Task: {core_task}\n"
                 f"Output only these fields in this exact order: {', '.join(output_fields)}.\n"
                 f"Do not output explanations, role names, task text, examples, or any extra fields.\n"
                 f"Generate the requested semantic descriptions."
@@ -130,7 +181,12 @@ class MOSIImaginationDataset(Dataset):
             if "text" in visible_modes:
                 visible_parts.append(f"[Input Utterance]: {text_content}")
             if "text" in target_modes:
-                target_parts.append(f"[Utterance]: {text_content}")
+                text_prefix = (
+                    "[Semantic Description]"
+                    if self.use_dynamic_spi_prompt
+                    else "[Utterance]"
+                )
+                target_parts.append(f"{text_prefix}: {text_content}")
 
             # 2. Audio
             if "audio" in visible_modes:

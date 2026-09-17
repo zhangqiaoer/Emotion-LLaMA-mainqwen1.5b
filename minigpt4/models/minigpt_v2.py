@@ -41,6 +41,11 @@ class MiniGPTv2(MiniGPTBase):
             max_context_len=3800,
             low_resource=False,  # use 8 bit and put vit in cpu
             device_8bit=0,  # the device of 8bit model should be set when loading and cannot be changed anymore.
+            use_spi_sft_head=False,
+            spi_head_hidden_dim=256,
+            spi_head_dropout=0.1,
+            spi_lambda_reg=1.0,
+            spi_score_bound=3.0,
             use_gated_sentiment_head=False,
             gated_hidden_dim=256,
             gated_dropout=0.1,
@@ -80,6 +85,11 @@ class MiniGPTv2(MiniGPTBase):
             lora_target_modules=lora_target_modules,
             lora_alpha=lora_alpha,
             lora_dropout=lora_dropout,
+            use_spi_sft_head=use_spi_sft_head,
+            spi_head_hidden_dim=spi_head_hidden_dim,
+            spi_head_dropout=spi_head_dropout,
+            spi_lambda_reg=spi_lambda_reg,
+            spi_score_bound=spi_score_bound,
             use_gated_sentiment_head=use_gated_sentiment_head,
             gated_hidden_dim=gated_hidden_dim,
             gated_dropout=gated_dropout,
@@ -129,6 +139,9 @@ class MiniGPTv2(MiniGPTBase):
         # MiniGPT-v2 在基类之后还会创建投影层，因此需在所有模块创建完毕后
         # 再执行一次阶段冻结，保证 residual-only 不会遗漏任何可训练参数。
         self.configure_gated_trainable_parameters()
+        # SPI-SFT 同样在子类模块全部建立后执行精确参数白名单，防止历史
+        # Emotion-LLaMA 投影层被优化器误收录但实际不参与本实验前向。
+        self.configure_spi_trainable_parameters()
 
         if use_grad_checkpoint_llm:
             self.llama_model.gradient_checkpointing_enable()
@@ -181,6 +194,12 @@ class MiniGPTv2(MiniGPTBase):
 
         use_grad_checkpoint_llm = cfg.get("use_grad_checkpoint_llm", False)
         max_context_len = cfg.get("max_context_len", 3800)
+        # SPI-SFT 描述瓶颈回归头默认关闭，避免改变所有历史配置。
+        use_spi_sft_head = cfg.get("use_spi_sft_head", False)
+        spi_head_hidden_dim = cfg.get("spi_head_hidden_dim", 256)
+        spi_head_dropout = cfg.get("spi_head_dropout", 0.1)
+        spi_lambda_reg = cfg.get("spi_lambda_reg", 1.0)
+        spi_score_bound = cfg.get("spi_score_bound", 3.0)
         # gated residual 默认关闭，只有 V2 专用 YAML 才会显式启用。
         use_gated_sentiment_head = cfg.get("use_gated_sentiment_head", False)
         gated_hidden_dim = cfg.get("gated_hidden_dim", 256)
@@ -230,6 +249,11 @@ class MiniGPTv2(MiniGPTBase):
             chat_template=chat_template,
             use_grad_checkpoint_llm=use_grad_checkpoint_llm,
             max_context_len=max_context_len,
+            use_spi_sft_head=use_spi_sft_head,
+            spi_head_hidden_dim=spi_head_hidden_dim,
+            spi_head_dropout=spi_head_dropout,
+            spi_lambda_reg=spi_lambda_reg,
+            spi_score_bound=spi_score_bound,
             use_gated_sentiment_head=use_gated_sentiment_head,
             gated_hidden_dim=gated_hidden_dim,
             gated_dropout=gated_dropout,
