@@ -23,11 +23,32 @@ def _is_complete(row):
     )
 
 
+def load_result_records(path):
+    """以JSON流的方式读取结果。
+
+原始MELD转录少数字段含历史上未转义的换行/控制字符；它们在日志字段中无害，但不能再假定一行对应一个JSON对象。
+    """
+    payload = path.read_text(encoding="utf-8")
+    decoder = json.JSONDecoder(strict=False)
+    rows = []
+    position = 0
+    while position < len(payload):
+        while position < len(payload) and payload[position].isspace():
+            position += 1
+        if position >= len(payload):
+            break
+        row, position = decoder.raw_decode(payload, position)
+        rows.append(row)
+    return rows
+
+
 def best_valid_rate(files):
     best_rate = -1.0
     best_file = None
     for path in files:
-        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+        # MELD原始字幕中有少数历史字符不符合JSON的严格控制字符约束。
+        # 这些字符仅出现在记录用的GT字段，不影响 generated/emos_pred。
+        rows = load_result_records(path)
         if not rows:
             raise ValueError(f"空验证文件: {path}")
         # 不接受“只输出标签”的捷径；必须同时有当前模式的描述字段
