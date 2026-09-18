@@ -42,7 +42,7 @@ run:
   min_lr: 1e-6
   warmup_lr: 1e-6
   weight_decay: 0.05
-  # 正式训练完整运行十轮，每轮都在 valid Corr 上选取最佳 checkpoint。
+  # 最多训练十轮，每轮都在 valid Corr 上选取最佳 checkpoint。
   max_epoch: 10
   num_workers: 6
   iters_per_epoch: 321
@@ -66,8 +66,8 @@ run:
   wandb_log: false
   job_name: mosi_spi_temporal_mean_formal
 
-  # 不提前截断训练；最终始终使用 valid Corr 最大的 checkpoint_best.pth。
-  early_stop: false
+  # 与原有协议一致：valid Corr 连续三轮没有提升则早停。
+  early_stop: true
   patience: 3
   monitor: "agg_metrics"
   monitor_mode: "max"
