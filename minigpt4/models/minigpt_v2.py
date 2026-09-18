@@ -46,6 +46,10 @@ class MiniGPTv2(MiniGPTBase):
             spi_head_dropout=0.1,
             spi_lambda_reg=1.0,
             spi_score_bound=3.0,
+            use_temporal_resampler=False,
+            temporal_num_tokens=4,
+            temporal_num_heads=8,
+            temporal_dropout=0.1,
             use_gated_sentiment_head=False,
             gated_hidden_dim=256,
             gated_dropout=0.1,
@@ -90,6 +94,10 @@ class MiniGPTv2(MiniGPTBase):
             spi_head_dropout=spi_head_dropout,
             spi_lambda_reg=spi_lambda_reg,
             spi_score_bound=spi_score_bound,
+            use_temporal_resampler=use_temporal_resampler,
+            temporal_num_tokens=temporal_num_tokens,
+            temporal_num_heads=temporal_num_heads,
+            temporal_dropout=temporal_dropout,
             use_gated_sentiment_head=use_gated_sentiment_head,
             gated_hidden_dim=gated_hidden_dim,
             gated_dropout=gated_dropout,
@@ -200,6 +208,10 @@ class MiniGPTv2(MiniGPTBase):
         spi_head_dropout = cfg.get("spi_head_dropout", 0.1)
         spi_lambda_reg = cfg.get("spi_lambda_reg", 1.0)
         spi_score_bound = cfg.get("spi_score_bound", 3.0)
+        use_temporal_resampler = cfg.get("use_temporal_resampler", False)
+        temporal_num_tokens = cfg.get("temporal_num_tokens", 4)
+        temporal_num_heads = cfg.get("temporal_num_heads", 8)
+        temporal_dropout = cfg.get("temporal_dropout", 0.1)
         # gated residual 默认关闭，只有 V2 专用 YAML 才会显式启用。
         use_gated_sentiment_head = cfg.get("use_gated_sentiment_head", False)
         gated_hidden_dim = cfg.get("gated_hidden_dim", 256)
@@ -254,6 +266,10 @@ class MiniGPTv2(MiniGPTBase):
             spi_head_dropout=spi_head_dropout,
             spi_lambda_reg=spi_lambda_reg,
             spi_score_bound=spi_score_bound,
+            use_temporal_resampler=use_temporal_resampler,
+            temporal_num_tokens=temporal_num_tokens,
+            temporal_num_heads=temporal_num_heads,
+            temporal_dropout=temporal_dropout,
             use_gated_sentiment_head=use_gated_sentiment_head,
             gated_hidden_dim=gated_hidden_dim,
             gated_dropout=gated_dropout,

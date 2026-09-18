@@ -293,6 +293,71 @@ class GatedResidualSentimentHead(nn.Module):
         return direct_pred + correction, correction
 
 
+class TemporalResampler(nn.Module):
+    """把变长模态序列压缩为固定数量的、可学习的 soft tokens。"""
+
+    def __init__(
+        self,
+        input_dim,
+        hidden_size,
+        num_tokens=4,
+        num_heads=8,
+        dropout=0.1,
+    ):
+        super().__init__()
+        if hidden_size % num_heads != 0:
+            raise ValueError("hidden_size must be divisible by temporal num_heads")
+        self.num_tokens = int(num_tokens)
+        if self.num_tokens <= 0:
+            raise ValueError("temporal num_tokens must be positive")
+
+        # 两层 MLP 先完成模态空间到 LLM embedding 空间的非线性适配。
+        self.input_mlp = nn.Sequential(
+            nn.Linear(input_dim, hidden_size),
+            nn.GELU(),
+            nn.Linear(hidden_size, hidden_size),
+        )
+        self.query_tokens = nn.Parameter(
+            torch.empty(1, self.num_tokens, hidden_size)
+        )
+        nn.init.normal_(self.query_tokens, mean=0.0, std=0.02)
+        self.cross_attention = nn.MultiheadAttention(
+            hidden_size,
+            num_heads=num_heads,
+            dropout=dropout,
+            batch_first=True,
+        )
+        self.output_norm = nn.LayerNorm(hidden_size)
+
+    def forward(self, features, attention_mask):
+        if features.ndim != 3:
+            raise ValueError(
+                f"TemporalResampler expects [B,T,D], got {tuple(features.shape)}"
+            )
+        if attention_mask is None:
+            attention_mask = torch.ones(
+                features.shape[:2], dtype=torch.bool, device=features.device
+            )
+        attention_mask = attention_mask.to(device=features.device, dtype=torch.bool)
+        if attention_mask.shape != features.shape[:2]:
+            raise ValueError(
+                "temporal attention mask shape must match feature [B,T]"
+            )
+        if not bool(attention_mask.any(dim=1).all()):
+            raise ValueError("each temporal feature sequence needs one valid frame")
+
+        projected = self.input_mlp(features)
+        queries = self.query_tokens.expand(features.size(0), -1, -1)
+        attended, _ = self.cross_attention(
+            query=queries,
+            key=projected,
+            value=projected,
+            key_padding_mask=~attention_mask,
+            need_weights=False,
+        )
+        return self.output_norm(queries + attended)
+
+
 class MiniGPTBase(BaseModel):
     """
     Base class for MiniGPT-4 and MiniGPT-v2
@@ -322,6 +387,10 @@ class MiniGPTBase(BaseModel):
         spi_head_dropout=0.1,
         spi_lambda_reg=1.0,
         spi_score_bound=3.0,
+        use_temporal_resampler=False,
+        temporal_num_tokens=4,
+        temporal_num_heads=8,
+        temporal_dropout=0.1,
         use_gated_sentiment_head=False,
         gated_hidden_dim=256,
         gated_dropout=0.1,
@@ -419,6 +488,28 @@ class MiniGPTBase(BaseModel):
 
         self.audio_proj = nn.Linear(1024, hidden_size)
         self.vision_proj = nn.Linear(1024, hidden_size)
+
+        # 时序重采样默认关闭；新实验显式开启后，每种模态固定输出 4 个
+        # soft tokens，并用四个彼此独立的缺失向量保持序列位置对齐。
+        self.use_temporal_resampler = bool(use_temporal_resampler)
+        self.temporal_num_tokens = int(temporal_num_tokens)
+        self.audio_temporal_resampler = None
+        self.vision_temporal_resampler = None
+        self.temporal_missing_tokens = None
+        if self.use_temporal_resampler:
+            resampler_kwargs = dict(
+                input_dim=1024,
+                hidden_size=hidden_size,
+                num_tokens=self.temporal_num_tokens,
+                num_heads=int(temporal_num_heads),
+                dropout=float(temporal_dropout),
+            )
+            self.audio_temporal_resampler = TemporalResampler(**resampler_kwargs)
+            self.vision_temporal_resampler = TemporalResampler(**resampler_kwargs)
+            self.temporal_missing_tokens = nn.Parameter(
+                torch.empty(2, self.temporal_num_tokens, hidden_size)
+            )
+            nn.init.normal_(self.temporal_missing_tokens, mean=0.0, std=0.02)
 
         # SPI-SFT 新主路线：语言模型只生成缺失模态描述，独立回归头从
         # 描述末端 <|im_end|> 表示预测连续情感分数。开关默认关闭，旧实验
@@ -568,17 +659,29 @@ class MiniGPTBase(BaseModel):
         """SPI-SFT 只开放 LoRA、模态适配、缺失状态与连续回归头。"""
         if not self.use_spi_sft_head:
             return
-        allowed_fragments = (
-            "lora_",
-            "audio_proj.",
-            "vision_proj.",
-            "mask_embed.",
-            "spi_regression_head.",
-        )
         for name, parameter in self.named_parameters():
-            parameter.requires_grad = any(
-                fragment in name for fragment in allowed_fragments
+            shared_allowed = (
+                "lora_" in name or "spi_regression_head." in name
             )
+            if self.use_temporal_resampler:
+                modality_allowed = any(
+                    fragment in name
+                    for fragment in (
+                        "audio_temporal_resampler.",
+                        "vision_temporal_resampler.",
+                        "temporal_missing_tokens",
+                    )
+                )
+            else:
+                modality_allowed = any(
+                    fragment in name
+                    for fragment in (
+                        "audio_proj.",
+                        "vision_proj.",
+                        "mask_embed.",
+                    )
+                )
+            parameter.requires_grad = shared_allowed or modality_allowed
 
     def configure_gated_trainable_parameters(self):
         """按阶段控制参数，确保 residual-only 的增益可被严格归因。"""
@@ -972,6 +1075,8 @@ class MiniGPTBase(BaseModel):
 
                 audio_feature = samples.get("audio_feature", None)
                 vision_feature = samples.get("vision_feature", None)
+                audio_attn_mask = samples.get("audio_attn_mask", None)
+                vision_attn_mask = samples.get("vision_attn_mask", None)
 
                 feature_tokens = []
                 feature_atts = []
@@ -983,11 +1088,23 @@ class MiniGPTBase(BaseModel):
                     audio_feature = audio_feature.to(self.device)
 
                     if use_audio:
-                        audio_token = self.audio_proj(audio_feature)  # [B,1,H]
+                        if self.use_temporal_resampler:
+                            audio_token = self.audio_temporal_resampler(
+                                audio_feature, audio_attn_mask
+                            )
+                        else:
+                            audio_token = self.audio_proj(audio_feature)
                     else:
                         B = audio_feature.size(0)
-                        mask_id = torch.full((B,), 1, dtype=torch.long, device=self.device)
-                        audio_token = self.mask_embed(mask_id).unsqueeze(1)
+                        if self.use_temporal_resampler:
+                            audio_token = self.temporal_missing_tokens[0].unsqueeze(0).expand(
+                                B, -1, -1
+                            )
+                        else:
+                            mask_id = torch.full(
+                                (B,), 1, dtype=torch.long, device=self.device
+                            )
+                            audio_token = self.mask_embed(mask_id).unsqueeze(1)
 
                     B = audio_token.size(0)
 
@@ -1005,12 +1122,24 @@ class MiniGPTBase(BaseModel):
                     vision_feature = vision_feature.to(self.device)
 
                     if use_vision:
-                        vision_token = self.vision_proj(vision_feature)
+                        if self.use_temporal_resampler:
+                            vision_token = self.vision_temporal_resampler(
+                                vision_feature, vision_attn_mask
+                            )
+                        else:
+                            vision_token = self.vision_proj(vision_feature)
                     else:
                         if B is None:
                             B = vision_feature.size(0)
-                        mask_id = torch.full((B,), 2, dtype=torch.long, device=self.device)
-                        vision_token = self.mask_embed(mask_id).unsqueeze(1)
+                        if self.use_temporal_resampler:
+                            vision_token = self.temporal_missing_tokens[1].unsqueeze(0).expand(
+                                B, -1, -1
+                            )
+                        else:
+                            mask_id = torch.full(
+                                (B,), 2, dtype=torch.long, device=self.device
+                            )
+                            vision_token = self.mask_embed(mask_id).unsqueeze(1)
 
                     feature_tokens.append(vision_token)
 
@@ -1154,6 +1283,18 @@ class MiniGPTBase(BaseModel):
         last_index = supervised.size(1) - 1 - reversed_offset
         batch_index = torch.arange(hidden_states.size(0), device=hidden_states.device)
         return hidden_states[batch_index, last_index]
+
+    def _description_mean_hidden(self, hidden_states, targets):
+        """仅对真实描述 token 做均值池化，排除 Prompt、Padding 与 EOS。"""
+        description_mask = targets.ne(-100)
+        eos_token_id = self.llama_tokenizer.eos_token_id
+        if eos_token_id is not None:
+            description_mask = description_mask & targets.ne(eos_token_id)
+        if not bool(description_mask.any(dim=1).all()):
+            raise ValueError(
+                "SPI-SFT masked mean pooling needs one non-EOS description token"
+            )
+        return self._masked_mean(hidden_states, description_mask)
 
     def _spi_score(self, description_repr):
         """将描述表示映射到数据集允许的连续情感区间。"""
@@ -1416,10 +1557,12 @@ class MiniGPTBase(BaseModel):
                     "include_sentiment_in_answer=false"
                 )
 
-            # 训练时使用 teacher-forcing 描述末端的 <|im_end|> 隐状态；
-            # CE 建立语言表达能力，MSE 建立连续情感度量拓扑。
-            terminal_repr = self._last_supervised_hidden(hidden_states, targets)
-            spi_pred = self._spi_score(terminal_repr)
+            # 回归分支覆盖整段 teacher-forcing 描述，严格排除 Prompt、Padding
+            # 与 <|im_end|>；CE 建立表达能力，MSE 建立连续情感度量拓扑。
+            description_repr = self._description_mean_hidden(
+                hidden_states, targets
+            )
+            spi_pred = self._spi_score(description_repr)
             sentiment_per_sample = F.mse_loss(
                 spi_pred, sentiment_labels, reduction="none"
             )
@@ -1713,11 +1856,11 @@ class MiniGPTBase(BaseModel):
                 labels=None,
                 output_hidden_states=True,
             )
-        terminal_repr = self._last_supervised_hidden(
+        description_repr = self._description_mean_hidden(
             outputs.hidden_states[-1], pseudo_targets
         )
         return {
-            "final_pred": self._spi_score(terminal_repr),
+            "final_pred": self._spi_score(description_repr),
             "generated_descriptions": descriptions,
         }
 

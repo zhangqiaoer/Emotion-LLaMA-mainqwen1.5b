@@ -3,6 +3,8 @@ import os
 import random
 import torch
 from torch.utils.data import Dataset
+from torch.utils.data.dataloader import default_collate
+from torch.nn.utils.rnn import pad_sequence
 from collections import defaultdict
 
 class MOSIImaginationDataset(Dataset):
@@ -36,6 +38,7 @@ class MOSIImaginationDataset(Dataset):
         include_sentiment_in_answer=True,
         external_description_path=None,
         use_dynamic_spi_prompt=False,
+        preserve_temporal_features=False,
     ):
 
         assert missing_mode in self.MODE_CONFIG
@@ -60,6 +63,9 @@ class MOSIImaginationDataset(Dataset):
         # 新 SPI-SFT 路线使用按缺失状态定制的任务说明。默认关闭，保证
         # 历史 checkpoint 的 prompt 与监督文本完全不变。
         self.use_dynamic_spi_prompt = bool(use_dynamic_spi_prompt)
+        # 默认保留历史的 utterance-level 均值特征；只有 TemporalResampler
+        # 实验显式开启后才返回完整时序，避免旧 checkpoint 输入协议漂移。
+        self.preserve_temporal_features = bool(preserve_temporal_features)
         # 双 checkpoint 阶段离线保存 TGRF 的想象描述。训练 Direct+Residual
         # 时按 sample_id 读取这些描述，避免同时把两套 1.5B 模型放入显存。
         self.external_descriptions = {}
@@ -243,14 +249,22 @@ class MOSIImaginationDataset(Dataset):
             if self.audio_feat_dir:
                 audio_path = os.path.join(self.audio_feat_dir, feat_name)
                 if os.path.exists(audio_path):
-                    #audio_feature = torch.load(audio_path, map_location='cpu').float()
-                    audio_feature = torch.load(audio_path).mean(dim=0, keepdim=True).float() # [N, 1024] -> [1, 1024]
+                    # 保留完整时序，由模型中的 TemporalResampler 学习压缩为
+                    # 固定数量的 soft tokens；不再在数据层做全局均值池化。
+                    audio_feature = torch.load(
+                        audio_path, map_location='cpu'
+                    ).float()
+                    if not self.preserve_temporal_features:
+                        audio_feature = audio_feature.mean(dim=0, keepdim=True)
 
             if self.vision_feat_dir:
                 vision_path = os.path.join(self.vision_feat_dir, feat_name)
                 if os.path.exists(vision_path):
-                    #vision_feature = torch.load(vision_path, map_location='cpu').float()
-                    vision_feature = torch.load(vision_path).mean(dim=0, keepdim=True).float() # [M, 1024] -> [1, 1024]
+                    vision_feature = torch.load(
+                        vision_path, map_location='cpu'
+                    ).float()
+                    if not self.preserve_temporal_features:
+                        vision_feature = vision_feature.mean(dim=0, keepdim=True)
 
             if is_debug:
                 print(f"\n--- DEBUG MOSI ID: {v_id} ---")
@@ -273,3 +287,45 @@ class MOSIImaginationDataset(Dataset):
 
     def __len__(self):
         return len(self.samples)
+
+    def collater(self, samples):
+        """对变长音视频特征补齐，并返回可供 Cross-Attention 使用的 mask。"""
+        if not samples:
+            return {}
+
+        audio_features = [sample["audio_feature"] for sample in samples]
+        vision_features = [sample["vision_feature"] for sample in samples]
+        audio_lengths = torch.tensor(
+            [feature.shape[0] for feature in audio_features], dtype=torch.long
+        )
+        vision_lengths = torch.tensor(
+            [feature.shape[0] for feature in vision_features], dtype=torch.long
+        )
+        audio_feature = pad_sequence(
+            audio_features, batch_first=True, padding_value=0.0
+        )
+        vision_feature = pad_sequence(
+            vision_features, batch_first=True, padding_value=0.0
+        )
+        audio_positions = torch.arange(audio_feature.shape[1]).unsqueeze(0)
+        vision_positions = torch.arange(vision_feature.shape[1]).unsqueeze(0)
+
+        shared = default_collate(
+            [
+                {
+                    key: value
+                    for key, value in sample.items()
+                    if key not in {"audio_feature", "vision_feature"}
+                }
+                for sample in samples
+            ]
+        )
+        shared.update(
+            {
+                "audio_feature": audio_feature,
+                "vision_feature": vision_feature,
+                "audio_attn_mask": audio_positions < audio_lengths.unsqueeze(1),
+                "vision_attn_mask": vision_positions < vision_lengths.unsqueeze(1),
+            }
+        )
+        return shared
