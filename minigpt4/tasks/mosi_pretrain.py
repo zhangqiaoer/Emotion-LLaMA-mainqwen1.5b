@@ -136,6 +136,13 @@ class MOSIPretrainTask(BaseTask):
                 "consistency_loss",
                 "counterfactual_loss",
                 "alignment_loss",
+                "rl_loss",
+                "sft_anchor_loss",
+                "reward_total",
+                "reward_sentiment",
+                "reward_semantic",
+                "reward_length",
+                "reward_std",
             ):
                 component = loss_components.get(loss_name)
                 if component is not None:
