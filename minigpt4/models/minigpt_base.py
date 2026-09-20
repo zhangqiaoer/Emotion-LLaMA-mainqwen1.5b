@@ -968,6 +968,70 @@ class MiniGPTBase(BaseModel):
                 wrapped_atts[i, :length] = 1
             return wrapped_embs, wrapped_atts
 
+    def prompt_wrap_modality_tokens(self, prompts, modality_tokens):
+        """将连续模态 token 插入 Prompt 中与标签严格对应的占位符位置。"""
+        if isinstance(prompts, str):
+            prompts = [prompts]
+        marker_names = tuple(modality_tokens.keys())
+        embed_lists = []
+
+        for sample_idx, prompt in enumerate(prompts):
+            cursor = 0
+            pieces = []
+            while cursor < len(prompt):
+                matches = [
+                    (prompt.find(marker, cursor), marker)
+                    for marker in marker_names
+                    if prompt.find(marker, cursor) >= 0
+                ]
+                if not matches:
+                    segment = prompt[cursor:]
+                    if segment:
+                        token_ids = self.llama_tokenizer(
+                            segment,
+                            return_tensors="pt",
+                            add_special_tokens=False,
+                        ).to(self.device).input_ids
+                        pieces.append(self.embed_tokens(token_ids))
+                    cursor = len(prompt)
+                    break
+
+                marker_pos, marker = min(matches, key=lambda item: item[0])
+                segment = prompt[cursor:marker_pos]
+                if segment:
+                    token_ids = self.llama_tokenizer(
+                        segment,
+                        return_tensors="pt",
+                        add_special_tokens=False,
+                    ).to(self.device).input_ids
+                    pieces.append(self.embed_tokens(token_ids))
+                pieces.append(modality_tokens[marker][sample_idx : sample_idx + 1])
+                cursor = marker_pos + len(marker)
+
+            if not pieces:
+                raise ValueError("Aligned prompt produced an empty embedding sequence")
+            embed_lists.append(torch.cat(pieces, dim=1))
+
+        embed_lens = [emb.shape[1] for emb in embed_lists]
+        max_length = min(max(embed_lens), self.max_context_len)
+        pad_id = torch.tensor(
+            self.llama_tokenizer.pad_token_id, device=self.device
+        )
+        pad_embed = self.embed_tokens(pad_id)
+        wrapped_embeds = pad_embed.expand(
+            len(embed_lists), max_length, -1
+        ).clone()
+        wrapped_atts = torch.zeros(
+            (len(embed_lists), max_length),
+            dtype=torch.long,
+            device=self.device,
+        )
+        for sample_idx, embeddings in enumerate(embed_lists):
+            length = min(embeddings.shape[1], max_length)
+            wrapped_embeds[sample_idx, :length] = embeddings[0, :length]
+            wrapped_atts[sample_idx, :length] = 1
+        return wrapped_embeds, wrapped_atts
+
     def concat_emb_input_output(self, input_embs, input_atts, output_embs, output_atts):
         """
         Concatenate the batched input embedding and batched output embedding together.
@@ -1178,8 +1242,37 @@ class MiniGPTBase(BaseModel):
                 img_embeds = img_embeds.reshape(len(samples['image']), -1, pn, hs)
                 cond_embeds, cond_atts = self.prompt_wrap(img_embeds, img_atts, instruction, samples['length'])
             else:
-                cond_embeds, cond_atts = self.prompt_wrap(img_embeds, img_atts, instruction)
-                if feature_tokens is not None:
+                aligned_markers = (
+                    "<AudioFeatureHere>",
+                    "<VisionFeatureHere>",
+                    "<AudioMissingHere>",
+                    "<VisionMissingHere>",
+                )
+                uses_aligned_prompt = any(
+                    marker in text
+                    for marker in aligned_markers
+                    for text in instruction
+                )
+                if uses_aligned_prompt:
+                    if audio_feature is None or vision_feature is None:
+                        raise ValueError(
+                            "Aligned prompt requires audio and vision tensors to "
+                            "construct visible or missing modality tokens"
+                        )
+                    replacements = {
+                        "<AudioFeatureHere>": audio_token,
+                        "<VisionFeatureHere>": vision_token,
+                        "<AudioMissingHere>": audio_token,
+                        "<VisionMissingHere>": vision_token,
+                    }
+                    cond_embeds, cond_atts = self.prompt_wrap_modality_tokens(
+                        instruction, replacements
+                    )
+                else:
+                    cond_embeds, cond_atts = self.prompt_wrap(
+                        img_embeds, img_atts, instruction
+                    )
+                if feature_tokens is not None and not uses_aligned_prompt:
                     # Keep Qwen/LLaMA chat tokens at the beginning of the sequence.
                     # Prefixing learned feature embeddings before <|im_start|>/[INST]
                     # breaks the instruction template and causes role/template leakage.

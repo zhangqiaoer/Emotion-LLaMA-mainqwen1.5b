@@ -39,6 +39,7 @@ class MOSIImaginationDataset(Dataset):
         external_description_path=None,
         use_dynamic_spi_prompt=False,
         preserve_temporal_features=False,
+        use_aligned_observed_evidence_prompt=False,
     ):
 
         assert missing_mode in self.MODE_CONFIG
@@ -66,6 +67,16 @@ class MOSIImaginationDataset(Dataset):
         # 默认保留历史的 utterance-level 均值特征；只有 TemporalResampler
         # 实验显式开启后才返回完整时序，避免旧 checkpoint 输入协议漂移。
         self.preserve_temporal_features = bool(preserve_temporal_features)
+        # 实验性对齐 Prompt：只在文本可见且仅缺音频/视觉的 m2、m3 中启用。
+        # 连续特征和缺失 token 通过显式占位符插入对应语义区域；默认关闭，
+        # 保证所有历史实验的输入序列完全不变。
+        self.use_aligned_observed_evidence_prompt = bool(
+            use_aligned_observed_evidence_prompt
+        )
+        if self.use_aligned_observed_evidence_prompt and self.missing_mode not in (2, 3):
+            raise ValueError(
+                "Aligned observed-evidence prompt pilot only supports m2/m3"
+            )
         # 双 checkpoint 阶段离线保存 TGRF 的想象描述。训练 Direct+Residual
         # 时按 sample_id 读取这些描述，避免同时把两套 1.5B 模型放入显存。
         self.external_descriptions = {}
@@ -230,16 +241,71 @@ class MOSIImaginationDataset(Dataset):
             if self.include_sentiment_in_answer:
                 target_parts.append(f"[Sentiment Score]: {sentiment_score:.1f}")
 
-            # 组装
-            visible_block = "\n".join(visible_parts)
+            # 组装。对齐实验只输入已观测模态的描述；缺失模态描述严格作为 Target。
             answer = "\n".join(target_parts)
-            instruction = self.build_instruction()
+            if self.use_aligned_observed_evidence_prompt:
+                if self.missing_mode == 2:
+                    observed = "Text, Vision"
+                    missing = "Audio"
+                    evidence = (
+                        f"<Observed Text>\n{text_content}\n</Observed Text>\n\n"
+                        "<Observed Visual Feature>\n"
+                        "<VisionFeatureHere>\n"
+                        "</Observed Visual Feature>\n\n"
+                        f"<Observed Visual Description>\n{vision_desc}\n"
+                        "</Observed Visual Description>\n\n"
+                        "<Missing Audio>\n"
+                        "<AudioMissingHere>\n"
+                        "</Missing Audio>"
+                    )
+                    task_text = (
+                        "Infer the task-relevant vocal affect that the unavailable "
+                        "audio would most likely contribute to sentiment prediction."
+                    )
+                    output_field = "[Audio Description]"
+                else:
+                    observed = "Text, Audio"
+                    missing = "Vision"
+                    evidence = (
+                        f"<Observed Text>\n{text_content}\n</Observed Text>\n\n"
+                        "<Observed Audio Feature>\n"
+                        "<AudioFeatureHere>\n"
+                        "</Observed Audio Feature>\n\n"
+                        f"<Observed Audio Description>\n{audio_desc}\n"
+                        "</Observed Audio Description>\n\n"
+                        "<Missing Vision>\n"
+                        "<VisionMissingHere>\n"
+                        "</Missing Vision>"
+                    )
+                    task_text = (
+                        "Infer the task-relevant facial expressions and visual affect "
+                        "that the unavailable vision would most likely contribute to "
+                        "sentiment prediction."
+                    )
+                    output_field = "[Visual Description]"
 
-            prompt = (
-                f"### INSTRUCTION:\n{instruction}\n\n"
-                f"### INPUTS:\n{visible_block}\n\n"
-                f"### OUTPUT:"
-            )
+                prompt = (
+                    "### MODALITY STATUS\n"
+                    f"Observed Modalities: {observed}\n"
+                    f"Missing Modalities: {missing}\n\n"
+                    "### OBSERVED EVIDENCE\n"
+                    f"{evidence}\n\n"
+                    "### TASK\n"
+                    f"{task_text}\n\n"
+                    "### OUTPUT REQUIREMENT\n"
+                    "Generate semantic descriptions only for the missing modality.\n"
+                    f"Output only this field: {output_field}.\n"
+                    "Do not output explanations, sentiment scores, or extra fields.\n\n"
+                    "### OUTPUT:"
+                )
+            else:
+                visible_block = "\n".join(visible_parts)
+                instruction = self.build_instruction()
+                prompt = (
+                    f"### INSTRUCTION:\n{instruction}\n\n"
+                    f"### INPUTS:\n{visible_block}\n\n"
+                    f"### OUTPUT:"
+                )
 
             # --- 特征加载逻辑 ---
             feat_name = f"{v_id}.pt"
