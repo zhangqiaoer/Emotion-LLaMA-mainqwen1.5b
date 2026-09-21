@@ -33,6 +33,9 @@ class MOSIImaginationBuilder(BaseDatasetBuilder):
         use_aligned_observed_evidence_prompt = getattr(
             build_info, "use_aligned_observed_evidence_prompt", False
         )
+        prompt_ablation_variant = getattr(
+            build_info, "prompt_ablation_variant", "legacy_append"
+        )
         # 可选的离线 TGRF 描述映射；为空时完全保持旧数据流程。
         external_description_path = getattr(
             build_info, "external_description_path", None
@@ -61,6 +64,7 @@ class MOSIImaginationBuilder(BaseDatasetBuilder):
                 use_aligned_observed_evidence_prompt=(
                     use_aligned_observed_evidence_prompt
                 ),
+                prompt_ablation_variant=prompt_ablation_variant,
             )
 
             logging.info(
@@ -72,6 +76,7 @@ class MOSIImaginationBuilder(BaseDatasetBuilder):
                 f"preserve_temporal_features: {preserve_temporal_features}, "
                 f"use_aligned_observed_evidence_prompt: "
                 f"{use_aligned_observed_evidence_prompt}, "
+                f"prompt_ablation_variant: {prompt_ablation_variant}, "
                 f"external_description_path: {external_description_path}, "
                 f"audio_feat_dir: {audio_feat_dir}, "
                 f"vision_feat_dir: {vision_feat_dir}"

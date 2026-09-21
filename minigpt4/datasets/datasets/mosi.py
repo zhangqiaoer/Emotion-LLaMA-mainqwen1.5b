@@ -40,6 +40,7 @@ class MOSIImaginationDataset(Dataset):
         use_dynamic_spi_prompt=False,
         preserve_temporal_features=False,
         use_aligned_observed_evidence_prompt=False,
+        prompt_ablation_variant="legacy_append",
     ):
 
         assert missing_mode in self.MODE_CONFIG
@@ -73,9 +74,24 @@ class MOSIImaginationDataset(Dataset):
         self.use_aligned_observed_evidence_prompt = bool(
             use_aligned_observed_evidence_prompt
         )
-        if self.use_aligned_observed_evidence_prompt and self.missing_mode not in (2, 3):
+        # Prompt 单变量消融。legacy_append 完全复现旧路径；其余两种中间态
+        # 只用于 m3，依次改变 token 位置、再加入已观测音频描述。
+        self.prompt_ablation_variant = str(prompt_ablation_variant)
+        if self.use_aligned_observed_evidence_prompt:
+            self.prompt_ablation_variant = "full_aligned"
+        valid_prompt_variants = {
+            "legacy_append",
+            "placeholder_only",
+            "placeholder_with_description",
+            "full_aligned",
+        }
+        if self.prompt_ablation_variant not in valid_prompt_variants:
             raise ValueError(
-                "Aligned observed-evidence prompt pilot only supports m2/m3"
+                f"Unsupported prompt_ablation_variant={self.prompt_ablation_variant}"
+            )
+        if self.prompt_ablation_variant != "legacy_append" and self.missing_mode not in (2, 3):
+            raise ValueError(
+                "Prompt ablation variants only support m2/m3"
             )
         # 双 checkpoint 阶段离线保存 TGRF 的想象描述。训练 Direct+Residual
         # 时按 sample_id 读取这些描述，避免同时把两套 1.5B 模型放入显存。
@@ -243,7 +259,7 @@ class MOSIImaginationDataset(Dataset):
 
             # 组装。对齐实验只输入已观测模态的描述；缺失模态描述严格作为 Target。
             answer = "\n".join(target_parts)
-            if self.use_aligned_observed_evidence_prompt:
+            if self.prompt_ablation_variant == "full_aligned":
                 if self.missing_mode == 2:
                     observed = "Text, Vision"
                     missing = "Audio"
@@ -297,6 +313,30 @@ class MOSIImaginationDataset(Dataset):
                     f"Output only this field: {output_field}.\n"
                     "Do not output explanations, sentiment scores, or extra fields.\n\n"
                     "### OUTPUT:"
+                )
+            elif self.prompt_ablation_variant in {
+                "placeholder_only",
+                "placeholder_with_description",
+            }:
+                # 保持旧版 instruction、字段名与 System Prompt 不变，只把
+                # m3 的音频特征和视觉缺失 token 插回各自占位符位置。
+                if self.missing_mode != 3:
+                    raise ValueError(
+                        "Controlled placeholder ablation currently targets m3 only"
+                    )
+                controlled_parts = [f"[Input Utterance]: {text_content}"]
+                controlled_parts.append("[Audio Input]: <AudioFeatureHere>")
+                if self.prompt_ablation_variant == "placeholder_with_description":
+                    controlled_parts.append(
+                        f"[Observed Audio Description]: {audio_desc}"
+                    )
+                controlled_parts.append("[Visual Input]: <VisionMissingHere>")
+                instruction = self.build_instruction()
+                controlled_block = "\n".join(controlled_parts)
+                prompt = (
+                    f"### INSTRUCTION:\n{instruction}\n\n"
+                    f"### INPUTS:\n{controlled_block}\n\n"
+                    f"### OUTPUT:"
                 )
             else:
                 visible_block = "\n".join(visible_parts)
