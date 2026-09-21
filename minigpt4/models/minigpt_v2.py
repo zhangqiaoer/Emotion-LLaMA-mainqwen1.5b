@@ -46,6 +46,7 @@ class MiniGPTv2(MiniGPTBase):
             spi_head_dropout=0.1,
             spi_lambda_reg=1.0,
             spi_score_bound=3.0,
+            spi_use_observed_fusion=False,
             use_temporal_resampler=False,
             temporal_num_tokens=4,
             temporal_num_heads=8,
@@ -94,6 +95,7 @@ class MiniGPTv2(MiniGPTBase):
             spi_head_dropout=spi_head_dropout,
             spi_lambda_reg=spi_lambda_reg,
             spi_score_bound=spi_score_bound,
+            spi_use_observed_fusion=spi_use_observed_fusion,
             use_temporal_resampler=use_temporal_resampler,
             temporal_num_tokens=temporal_num_tokens,
             temporal_num_heads=temporal_num_heads,
@@ -208,6 +210,7 @@ class MiniGPTv2(MiniGPTBase):
         spi_head_dropout = cfg.get("spi_head_dropout", 0.1)
         spi_lambda_reg = cfg.get("spi_lambda_reg", 1.0)
         spi_score_bound = cfg.get("spi_score_bound", 3.0)
+        spi_use_observed_fusion = cfg.get("spi_use_observed_fusion", False)
         use_temporal_resampler = cfg.get("use_temporal_resampler", False)
         temporal_num_tokens = cfg.get("temporal_num_tokens", 4)
         temporal_num_heads = cfg.get("temporal_num_heads", 8)
@@ -266,6 +269,7 @@ class MiniGPTv2(MiniGPTBase):
             spi_head_dropout=spi_head_dropout,
             spi_lambda_reg=spi_lambda_reg,
             spi_score_bound=spi_score_bound,
+            spi_use_observed_fusion=spi_use_observed_fusion,
             use_temporal_resampler=use_temporal_resampler,
             temporal_num_tokens=temporal_num_tokens,
             temporal_num_heads=temporal_num_heads,

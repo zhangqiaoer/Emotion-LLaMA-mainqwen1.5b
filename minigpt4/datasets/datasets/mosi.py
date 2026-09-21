@@ -41,6 +41,7 @@ class MOSIImaginationDataset(Dataset):
         preserve_temporal_features=False,
         use_aligned_observed_evidence_prompt=False,
         prompt_ablation_variant="legacy_append",
+        generation_target_type=None,
     ):
 
         assert missing_mode in self.MODE_CONFIG
@@ -62,6 +63,25 @@ class MOSIImaginationDataset(Dataset):
         # 旧实验默认仍生成描述和分数；gated V2 会关闭该选项，
         # 让语言模型只学习描述，情感分数交给独立回归头。
         self.include_sentiment_in_answer = include_sentiment_in_answer
+        # 三路线对照使用显式 Target 类型；None 时严格兼容历史布尔开关。
+        if generation_target_type is None:
+            generation_target_type = (
+                "description_score"
+                if include_sentiment_in_answer
+                else "description_only"
+            )
+        self.generation_target_type = str(generation_target_type)
+        if self.generation_target_type not in {
+            "description_only",
+            "score_only",
+            "description_score",
+        }:
+            raise ValueError(
+                f"Unsupported generation_target_type={self.generation_target_type}"
+            )
+        self.include_sentiment_in_answer = self.generation_target_type in {
+            "score_only", "description_score"
+        }
         # 新 SPI-SFT 路线使用按缺失状态定制的任务说明。默认关闭，保证
         # 历史 checkpoint 的 prompt 与监督文本完全不变。
         self.use_dynamic_spi_prompt = bool(use_dynamic_spi_prompt)
@@ -116,17 +136,17 @@ class MOSIImaginationDataset(Dataset):
             target = self.mode_cfg["target"]
 
             output_fields = []
-            if "text" in target:
+            if self.generation_target_type != "score_only" and "text" in target:
                 output_fields.append(
                     "[Semantic Description]"
                     if self.use_dynamic_spi_prompt
                     else "[Utterance]"
                 )
-            if "audio" in target:
+            if self.generation_target_type != "score_only" and "audio" in target:
                 output_fields.append("[Audio Description]")
-            if "vision" in target:
+            if self.generation_target_type != "score_only" and "vision" in target:
                 output_fields.append("[Visual Description]")
-            if self.include_sentiment_in_answer:
+            if self.generation_target_type in {"score_only", "description_score"}:
                 output_fields.append("[Sentiment Score]")
 
             # 新路线严格沿用仓库既有模式编号：m4=仅视觉可见，m5=仅音频可见。
@@ -161,7 +181,12 @@ class MOSIImaginationDataset(Dataset):
                     "only the observed transcript."
                 ),
             }
-            if self.use_dynamic_spi_prompt:
+            if self.generation_target_type == "score_only":
+                core_task = (
+                    "Predict the continuous sentiment score directly from the "
+                    "observed modalities under the specified missing state."
+                )
+            elif self.use_dynamic_spi_prompt:
                 core_task = dynamic_tasks[self.missing_mode]
             elif self.missing_mode == 0:
                 core_task = "Reconstruct the descriptions for ALL modalities (Text, Audio, Vision) based on the input features."
@@ -184,7 +209,7 @@ class MOSIImaginationDataset(Dataset):
                 f"Do not output explanations, role names, task text, examples, or any extra fields.\n"
                 f"Generate the requested semantic descriptions."
             ]
-            if self.include_sentiment_in_answer:
+            if self.generation_target_type in {"score_only", "description_score"}:
                 instr_parts.append(
                     "\nThen output [Sentiment Score] as the final line, "
                     "using one decimal number from -3.0 to 3.0."
@@ -254,7 +279,9 @@ class MOSIImaginationDataset(Dataset):
                 target_parts = [description_answer]
 
             # 旧 SPI/TGRF 保留描述+分数生成；新 gated 配置只生成描述。
-            if self.include_sentiment_in_answer:
+            if self.generation_target_type == "score_only":
+                target_parts = []
+            if self.generation_target_type in {"score_only", "description_score"}:
                 target_parts.append(f"[Sentiment Score]: {sentiment_score:.1f}")
 
             # 组装。对齐实验只输入已观测模态的描述；缺失模态描述严格作为 Target。

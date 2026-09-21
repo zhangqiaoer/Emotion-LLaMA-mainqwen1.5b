@@ -24,6 +24,9 @@ class MOSIImaginationBuilder(BaseDatasetBuilder):
         include_sentiment_in_answer = getattr(
             build_info, "include_sentiment_in_answer", True
         )
+        generation_target_type = getattr(
+            build_info, "generation_target_type", None
+        )
         use_dynamic_spi_prompt = getattr(
             build_info, "use_dynamic_spi_prompt", False
         )
@@ -58,6 +61,7 @@ class MOSIImaginationBuilder(BaseDatasetBuilder):
                 audio_feat_dir=audio_feat_dir,
                 vision_feat_dir=vision_feat_dir,
                 include_sentiment_in_answer=include_sentiment_in_answer,
+                generation_target_type=generation_target_type,
                 external_description_path=external_description_path,
                 use_dynamic_spi_prompt=use_dynamic_spi_prompt,
                 preserve_temporal_features=preserve_temporal_features,
@@ -72,6 +76,7 @@ class MOSIImaginationBuilder(BaseDatasetBuilder):
                 f"samples: {len(datasets[split])}, "
                 f"missing_mode: {build_info.missing_mode}, "
                 f"include_sentiment_in_answer: {include_sentiment_in_answer}, "
+                f"generation_target_type: {generation_target_type}, "
                 f"use_dynamic_spi_prompt: {use_dynamic_spi_prompt}, "
                 f"preserve_temporal_features: {preserve_temporal_features}, "
                 f"use_aligned_observed_evidence_prompt: "

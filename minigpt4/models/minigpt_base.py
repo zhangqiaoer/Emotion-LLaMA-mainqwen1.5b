@@ -387,6 +387,7 @@ class MiniGPTBase(BaseModel):
         spi_head_dropout=0.1,
         spi_lambda_reg=1.0,
         spi_score_bound=3.0,
+        spi_use_observed_fusion=False,
         use_temporal_resampler=False,
         temporal_num_tokens=4,
         temporal_num_heads=8,
@@ -517,15 +518,20 @@ class MiniGPTBase(BaseModel):
         self.use_spi_sft_head = bool(use_spi_sft_head)
         self.spi_lambda_reg = float(spi_lambda_reg)
         self.spi_score_bound = float(spi_score_bound)
+        # 可选对照：把可见条件表示与描述表示拼接后再回归。
+        self.spi_use_observed_fusion = bool(spi_use_observed_fusion)
         if self.spi_lambda_reg < 0:
             raise ValueError("spi_lambda_reg must be non-negative")
         if self.spi_score_bound <= 0:
             raise ValueError("spi_score_bound must be positive")
         self.spi_regression_head = None
         if self.use_spi_sft_head:
+            spi_regression_input_dim = hidden_size * (
+                2 if self.spi_use_observed_fusion else 1
+            )
             self.spi_regression_head = nn.Sequential(
-                nn.LayerNorm(hidden_size),
-                nn.Linear(hidden_size, spi_head_hidden_dim),
+                nn.LayerNorm(spi_regression_input_dim),
+                nn.Linear(spi_regression_input_dim, spi_head_hidden_dim),
                 nn.GELU(),
                 nn.Dropout(spi_head_dropout),
                 nn.Linear(spi_head_hidden_dim, 1),
@@ -1399,6 +1405,27 @@ class MiniGPTBase(BaseModel):
         ).squeeze(-1)
         return self.spi_score_bound * torch.tanh(raw_score)
 
+    def _spi_regression_repr(
+        self,
+        hidden_states,
+        targets,
+        attention_mask,
+        input_lens,
+        bos_offset,
+    ):
+        """构造描述回归表示；可选拼接可见条件的上下文化表示。"""
+        description_repr = self._description_mean_hidden(hidden_states, targets)
+        if not self.spi_use_observed_fusion:
+            return description_repr
+        condition_mask = torch.zeros_like(attention_mask, dtype=torch.bool)
+        for index, input_len in enumerate(input_lens):
+            condition_end = int(input_len) + bos_offset
+            condition_mask[index, :condition_end] = attention_mask[
+                index, :condition_end
+            ].bool()
+        observed_repr = self._masked_mean(hidden_states, condition_mask)
+        return torch.cat([observed_repr, description_repr], dim=-1)
+
     def _encode_gated_descriptions_separately(self, descriptions):
         """在不含可见模态上下文的序列中编码想象描述。"""
         cleaned = [
@@ -1652,8 +1679,12 @@ class MiniGPTBase(BaseModel):
 
             # 回归分支覆盖整段 teacher-forcing 描述，严格排除 Prompt、Padding
             # 与 <|im_end|>；CE 建立表达能力，MSE 建立连续情感度量拓扑。
-            description_repr = self._description_mean_hidden(
-                hidden_states, targets
+            description_repr = self._spi_regression_repr(
+                hidden_states=hidden_states,
+                targets=targets,
+                attention_mask=attention_mask,
+                input_lens=input_lens,
+                bos_offset=bos_offset,
             )
             spi_pred = self._spi_score(description_repr)
             sentiment_per_sample = F.mse_loss(
@@ -1949,8 +1980,12 @@ class MiniGPTBase(BaseModel):
                 labels=None,
                 output_hidden_states=True,
             )
-        description_repr = self._description_mean_hidden(
-            outputs.hidden_states[-1], pseudo_targets
+        description_repr = self._spi_regression_repr(
+            hidden_states=outputs.hidden_states[-1],
+            targets=pseudo_targets,
+            attention_mask=attention_mask,
+            input_lens=input_lens,
+            bos_offset=bos_offset,
         )
         return {
             "final_pred": self._spi_score(description_repr),
