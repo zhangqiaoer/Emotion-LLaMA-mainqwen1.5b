@@ -1412,6 +1412,8 @@ class MiniGPTBase(BaseModel):
         attention_mask,
         input_lens,
         bos_offset,
+        feat_len,
+        missing_mode,
     ):
         """构造描述回归表示；可选拼接可见条件的上下文化表示。"""
         description_repr = self._description_mean_hidden(hidden_states, targets)
@@ -1423,6 +1425,21 @@ class MiniGPTBase(BaseModel):
             condition_mask[index, :condition_end] = attention_mask[
                 index, :condition_end
             ].bool()
+            # 旧版输入末尾固定按 Audio→Vision 排列两组 soft tokens。
+            # h_obs 必须排除缺失模态占位符，避免把 missing prior 当成可见证据。
+            if feat_len > 0 and missing_mode in (2, 3):
+                per_modality_len = int(feat_len) // 2
+                feature_start = condition_end - int(feat_len)
+                if missing_mode == 2:  # 缺音频：去掉前半组 Audio missing tokens。
+                    condition_mask[
+                        index,
+                        feature_start : feature_start + per_modality_len,
+                    ] = False
+                else:  # 缺视觉：去掉后半组 Vision missing tokens。
+                    condition_mask[
+                        index,
+                        feature_start + per_modality_len : condition_end,
+                    ] = False
         observed_repr = self._masked_mean(hidden_states, condition_mask)
         return torch.cat([observed_repr, description_repr], dim=-1)
 
@@ -1685,6 +1702,8 @@ class MiniGPTBase(BaseModel):
                 attention_mask=attention_mask,
                 input_lens=input_lens,
                 bos_offset=bos_offset,
+                feat_len=feat_len,
+                missing_mode=int(samples["missing_mode"][0]),
             )
             spi_pred = self._spi_score(description_repr)
             sentiment_per_sample = F.mse_loss(
@@ -1949,7 +1968,7 @@ class MiniGPTBase(BaseModel):
             regress_embeds,
             regress_atts,
             part_targets,
-            _,
+            feat_len,
         ) = self.preparing_embedding(inference_samples)
         inputs_embeds, attention_mask, input_lens = self.concat_emb_input_output(
             cond_embeds, cond_atts, regress_embeds, regress_atts
@@ -1986,6 +2005,8 @@ class MiniGPTBase(BaseModel):
             attention_mask=attention_mask,
             input_lens=input_lens,
             bos_offset=bos_offset,
+            feat_len=feat_len,
+            missing_mode=int(samples["missing_mode"][0]),
         )
         return {
             "final_pred": self._spi_score(description_repr),
