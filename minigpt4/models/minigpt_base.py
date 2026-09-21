@@ -1419,28 +1419,29 @@ class MiniGPTBase(BaseModel):
         description_repr = self._description_mean_hidden(hidden_states, targets)
         if not self.spi_use_observed_fusion:
             return description_repr
-        condition_mask = torch.zeros_like(attention_mask, dtype=torch.bool)
+        observed_feature_mask = torch.zeros_like(attention_mask, dtype=torch.bool)
         for index, input_len in enumerate(input_lens):
             condition_end = int(input_len) + bos_offset
-            condition_mask[index, :condition_end] = attention_mask[
-                index, :condition_end
-            ].bool()
-            # 旧版输入末尾固定按 Audio→Vision 排列两组 soft tokens。
-            # h_obs 必须排除缺失模态占位符，避免把 missing prior 当成可见证据。
-            if feat_len > 0 and missing_mode in (2, 3):
-                per_modality_len = int(feat_len) // 2
-                feature_start = condition_end - int(feat_len)
-                if missing_mode == 2:  # 缺音频：去掉前半组 Audio missing tokens。
-                    condition_mask[
-                        index,
-                        feature_start : feature_start + per_modality_len,
-                    ] = False
-                else:  # 缺视觉：去掉后半组 Vision missing tokens。
-                    condition_mask[
-                        index,
-                        feature_start + per_modality_len : condition_end,
-                    ] = False
-        observed_repr = self._masked_mean(hidden_states, condition_mask)
+            # 旧版条件末尾固定按 Audio→Vision 排列两组 soft tokens。
+            # h_obs 只池化真实可见的非文本模态 token：不包含 Prompt、原始
+            # 文本 token 或 missing tokens，确保对照严格对应“Observed Feature”。
+            if feat_len <= 0 or missing_mode not in (2, 3):
+                raise ValueError(
+                    "Observed-feature fusion currently supports temporal m2/m3 only"
+                )
+            per_modality_len = int(feat_len) // 2
+            feature_start = condition_end - int(feat_len)
+            if missing_mode == 2:  # 缺音频：真实可见特征是后半组 Vision tokens。
+                observed_feature_mask[
+                    index,
+                    feature_start + per_modality_len : condition_end,
+                ] = True
+            else:  # 缺视觉：真实可见特征是前半组 Audio tokens。
+                observed_feature_mask[
+                    index,
+                    feature_start : feature_start + per_modality_len,
+                ] = True
+        observed_repr = self._masked_mean(hidden_states, observed_feature_mask)
         return torch.cat([observed_repr, description_repr], dim=-1)
 
     def _encode_gated_descriptions_separately(self, descriptions):
