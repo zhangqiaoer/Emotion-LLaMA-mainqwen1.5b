@@ -411,6 +411,11 @@ class MOSIImaginationDataset(Dataset):
                 # 外部描述训练时仍保留人工描述作为生成质量参考，避免把
                 # TGRF 输入同时当成预测与 GT，导致 BLEU/ROUGE 虚高。
                 "gt_description_answer": gt_description_answer,
+                # 三步轨迹 cold-start 只在训练期间把完整样本的语义标注当作
+                # privileged supervision；推理 prompt 不会读取这些字段。
+                "raw_utterance": text_content,
+                "audio_description": audio_desc,
+                "vision_description": vision_desc,
                 "sample_id": v_id,
                 "missing_mode": self.missing_mode,
                 "sentiment": float(sentiment_score),
