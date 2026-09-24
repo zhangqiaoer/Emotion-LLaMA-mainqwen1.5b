@@ -25,6 +25,13 @@ def test_cold_start_target_is_strict_and_scored():
     assert "Sentiment Score" not in target
 
 
+def test_single_route_has_no_trajectory_scaffolding():
+    target = build_cold_start_target(sample(), 3, "single")
+    assert target.startswith("[Visual Description]:")
+    assert "<step" not in target and "hypothesis_description" not in target
+    assert extract_description(target, 3, "single") == target
+
+
 def test_task_reward_prefers_closer_correct_polarity_prediction():
     distance, polarity, intensity = sentiment_task_rewards(
         [-1.5, 0.2, None], -1.6, torch.device("cpu")

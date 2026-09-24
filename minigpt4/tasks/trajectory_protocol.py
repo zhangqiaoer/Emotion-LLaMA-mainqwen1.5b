@@ -179,7 +179,7 @@ def validate_description(description, mode):
     return description
 
 
-def build_cold_start_target(sample, mode):
+def build_cold_start_target(sample, mode, route="trajectory"):
     """用完整训练样本构造三步轨迹监督，不改变推理时输入。
 
     已观测模态描述只用于教会 Step1 如何总结证据；缺失模态的人工
@@ -187,6 +187,14 @@ def build_cold_start_target(sample, mode):
     标签建立格式与数值范围，后续由 progressive reward 学习逐步更新。
     """
     expected_fields(mode)
+    final_description = _compact_modality_description(
+        sample["gt_description_answer"][0]
+    )
+    # 单段对照只学习缺失模态描述，不暗中保留三阶段标签。
+    if route == "single":
+        return final_description
+    if route != "trajectory":
+        raise ValueError(route)
     utterance = _compact_words(sample["raw_utterance"][0], 24)
     audio = _compact_words(sample["audio_description"][0], 36)
     vision = _compact_words(sample["vision_description"][0], 36)
@@ -196,9 +204,6 @@ def build_cold_start_target(sample, mode):
         observed = f"Text: {utterance} Acoustic cues: {audio}"
     else:
         observed = f"Text: {utterance}"
-    final_description = _compact_modality_description(
-        sample["gt_description_answer"][0]
-    )
     return (
         "<step1>\n"
         f"[Observed Evidence]: {observed}\n"

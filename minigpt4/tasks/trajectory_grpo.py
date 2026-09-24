@@ -234,9 +234,9 @@ class TrajectoryEngine:
     def cold_start_update(self, sample, optimizer):
         """在 GRPO 前用完整样本的 privileged semantics 进行轨迹冷启动。"""
         prompt = build_actor_prompt(
-            sample["instruction_input"][0], self.cfg.mode, "trajectory"
+            sample["instruction_input"][0], self.cfg.mode, self.cfg.route
         )
-        target = build_cold_start_target(sample, self.cfg.mode)
+        target = build_cold_start_target(sample, self.cfg.mode, self.cfg.route)
         policy_train_mode(self.actor)
         optimizer.zero_grad(set_to_none=True)
         loss = cold_start_loss(self.actor, sample, prompt, target)
@@ -256,7 +256,7 @@ class TrajectoryEngine:
         actor_prompt = build_actor_prompt(prompt, self.cfg.mode, route)
         generator = self.frozen if baseline else self.actor
         output = sample_responses(generator, sample, actor_prompt, 1, self.cfg.max_new_tokens, True)[0]
-        if baseline:
+        if baseline or route == "single":
             hypothesis, description = None, extract_description(
                 output["text"], self.cfg.mode, route
             )
@@ -283,14 +283,21 @@ class TrajectoryEngine:
         original = sample["instruction_input"][0]
         prompt = build_actor_prompt(original, cfg.mode, cfg.route)
         outputs = sample_responses(self.actor, sample, prompt, cfg.group_size, cfg.max_new_tokens)
-        strict_pairs = [
-            extract_trajectory_descriptions(out["text"], cfg.mode, strict=True)
-            for out in outputs
-        ]
-        reward_pairs = [
-            extract_trajectory_descriptions(out["text"], cfg.mode, strict=False)
-            for out in outputs
-        ]
+        if cfg.route == "single":
+            strict_pairs = [
+                (None, extract_description(out["text"], cfg.mode, "single"))
+                for out in outputs
+            ]
+            reward_pairs = strict_pairs
+        else:
+            strict_pairs = [
+                extract_trajectory_descriptions(out["text"], cfg.mode, strict=True)
+                for out in outputs
+            ]
+            reward_pairs = [
+                extract_trajectory_descriptions(out["text"], cfg.mode, strict=False)
+                for out in outputs
+            ]
         hypotheses = [pair[0] for pair in reward_pairs]
         reward_descriptions = [pair[1] for pair in reward_pairs]
         y2_predictions = [self.score(sample, desc) for desc in hypotheses]
@@ -305,9 +312,12 @@ class TrajectoryEngine:
         target_description = sample["gt_description_answer"][0]
         semantic_hypothesis = self.semantic_scores(hypotheses, target_description)
         semantic_final = self.semantic_scores(reward_descriptions, target_description)
-        semantic = [0.5 * (left + right) for left, right in zip(
-            semantic_hypothesis, semantic_final
-        )]
+        semantic = (
+            semantic_final if cfg.route == "single" else
+            [0.5 * (left + right) for left, right in zip(
+                semantic_hypothesis, semantic_final
+            )]
+        )
         checks, check_valid = [0.0] * len(outputs), [False] * len(outputs)
         if cfg.reflection_weight:
             for index, (out, desc) in enumerate(zip(outputs, reward_descriptions)):
@@ -331,10 +341,11 @@ class TrajectoryEngine:
             + cfg.reflection_weight * check_tensor
             + cfg.format_weight * format_tensor
         )
-        strict_valid = torch.tensor(
-            [all(item is not None for item in pair) for pair in strict_pairs],
-            device=self.actor.device,
-        )
+        strict_valid = torch.tensor([
+            pair[1] is not None if cfg.route == "single"
+            else all(item is not None for item in pair)
+            for pair in strict_pairs
+        ], device=self.actor.device)
         # epoch 0/1 对宽松可解析轨迹分别保留 50%/25% 奖励；
         # 从 epoch 2 起只有严格三阶段格式能获完整 task/semantic/progress 奖励。
         loose_scale = max(0.0, 0.5 - 0.25 * self.current_epoch)
@@ -348,9 +359,12 @@ class TrajectoryEngine:
             [pred is not None for pred in predictions], device=self.actor.device
         )
         rewards = torch.where(valid_mask, rewards, torch.full_like(rewards, -1.5))
-        progress = progress_rewards(
-            y1_predictions, y2_predictions, predictions, label,
-            self.actor.device, rewards.dtype,
+        progress = (
+            torch.zeros_like(rewards) if cfg.route == "single" else
+            progress_rewards(
+                y1_predictions, y2_predictions, predictions, label,
+                self.actor.device, rewards.dtype,
+            )
         )
         rewards = rewards + cfg.progress_weight * progress * curriculum_scale
         advantages = group_advantages(rewards)
@@ -382,7 +396,9 @@ class TrajectoryEngine:
             reward_std=float(rewards.std(unbiased=False)),
             valid_fraction=sum(p is not None for p in predictions) / len(outputs),
             strict_valid_fraction=sum(
-                all(item is not None for item in pair) for pair in strict_pairs
+                (pair[1] is not None if cfg.route == "single"
+                 else all(item is not None for item in pair))
+                for pair in strict_pairs
             ) / len(outputs),
             loose_reward_scale=loose_scale,
             format_score_mean=sum(format_scores) / len(outputs),
