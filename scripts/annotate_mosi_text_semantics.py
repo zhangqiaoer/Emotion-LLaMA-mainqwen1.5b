@@ -22,9 +22,9 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-# 后续缺失样本统一由 v4.1-flash 断点续标；已通过校验的
-# sample_id 保留不变，避免重复请求和不必要的标注漂移。
-MODEL_DEFAULT = "deepseek-v4.1-flash"
+# 标注是一个按 sample_id 断点续跑的连续任务；模型只是当前
+# 请求的执行器，切换模型不会清空已通过校验的标注。
+MODEL_DEFAULTS = ("qwen3.8-max", "glm-5.3", "qwen3.8-flash")
 BASE_URL_DEFAULT = (
     "https://ws-6zkrm23fi09p1gmx.cn-beijing.maas.aliyuncs.com/"
     "compatible-mode/v1"
@@ -73,7 +73,14 @@ def parse_args():
     )
     parser.add_argument("--splits", nargs="+", choices=("train", "valid", "test"),
                         default=("train", "valid", "test"))
-    parser.add_argument("--model", default=MODEL_DEFAULT)
+    parser.add_argument(
+        "--models", nargs="+", default=list(MODEL_DEFAULTS),
+        help="Model fallback order; quota exhaustion advances globally to the next model",
+    )
+    parser.add_argument(
+        "--model", default="",
+        help="Backward-compatible single-model override; when set, --models is ignored",
+    )
     parser.add_argument("--base-url", default=os.getenv("DASHSCOPE_BASE_URL", BASE_URL_DEFAULT))
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--limit", type=int, default=0,
@@ -90,7 +97,51 @@ def parse_args():
         parser.error("workers/max-attempts must be positive and limit must be nonnegative")
     if not os.getenv("DASHSCOPE_API_KEY"):
         parser.error("Set DASHSCOPE_API_KEY in the shell; never store the key in this script")
+    if args.model:
+        args.models = [args.model]
+    if not args.models or len(set(args.models)) != len(args.models):
+        parser.error("models must be a non-empty list without duplicates")
     return args
+
+
+def is_quota_error(exc):
+    """只有额度／限流错误才永久切换模型，网络抖动仍重试当前模型。"""
+    message = str(exc).lower()
+    markers = (
+        "http 429", "quota", "rate limit", "ratelimit", "too many requests",
+        "insufficient balance", "insufficient_quota", "resource exhausted",
+        "throttl", "额度", "限流", "余额不足",
+    )
+    return any(marker in message for marker in markers)
+
+
+class ModelRouter:
+    """线程安全的全局模型路由，额度用尽后所有 worker 共享切换结果。"""
+
+    def __init__(self, models):
+        self.models = tuple(models)
+        self.index = 0
+        self.exhausted = set()
+        self.lock = threading.Lock()
+
+    def current(self):
+        with self.lock:
+            if len(self.exhausted) == len(self.models):
+                raise RuntimeError("All annotation models exhausted their quota")
+            while self.models[self.index] in self.exhausted:
+                self.index = (self.index + 1) % len(self.models)
+            return self.models[self.index]
+
+    def exhaust(self, model):
+        with self.lock:
+            self.exhausted.add(model)
+            if len(self.exhausted) == len(self.models):
+                raise RuntimeError("All annotation models exhausted their quota")
+            while self.models[self.index] in self.exhausted:
+                self.index = (self.index + 1) % len(self.models)
+            replacement = self.models[self.index]
+        print(f"[model-router] {model} quota unavailable; switch to {replacement}", flush=True)
+        return replacement
 
 
 def load_json_array(path: Path):
@@ -205,7 +256,7 @@ def call_chat_completion(
     return content, result.get("usage") or {}
 
 
-def request_one(args, sample):
+def request_one(args, sample, router):
     transcript = " ".join(str(sample["utterance"]).split())
     feedback = ""
     for attempt in range(1, args.max_attempts + 1):
@@ -214,8 +265,9 @@ def request_one(args, sample):
             user += ("\n\nYour previous response failed validation. Correct it without adding "
                      f"explanations. Validation error: {feedback}")
         try:
+            model = router.current()
             content, usage = call_chat_completion(
-                os.environ["DASHSCOPE_API_KEY"], args.base_url, args.model,
+                os.environ["DASHSCOPE_API_KEY"], args.base_url, model,
                 [
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": user},
@@ -231,13 +283,15 @@ def request_one(args, sample):
             }
         except Exception as exc:
             feedback = str(exc)[:300]
+            if is_quota_error(exc):
+                router.exhaust(model)
             if attempt == args.max_attempts:
                 raise
             # 指数退避加少量随机抖动，避免并发请求同时重试。
             time.sleep(min(30.0, 2 ** (attempt - 1)) + random.random())
 
 
-def annotate_split(args, split):
+def annotate_split(args, split, router):
     source = Path(args.data_root) / split / f"{split}.json"
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -253,7 +307,7 @@ def annotate_split(args, split):
     lock = threading.Lock()
 
     def work(sample):
-        annotation, _usage = request_one(args, sample)
+        annotation, _usage = request_one(args, sample, router)
         # sample_id 仅用于与原数据对齐；语义标注本身只保留 text_description。
         return {
             "sample_id": str(sample["id"]),
@@ -298,9 +352,11 @@ def annotate_split(args, split):
 def main():
     args = parse_args()
     random.seed(args.seed)
+    router = ModelRouter(args.models)
+    print("Model fallback order:", " -> ".join(args.models), flush=True)
     summary = {}
     for split in args.splits:
-        summary[split] = annotate_split(args, split)
+        summary[split] = annotate_split(args, split, router)
     print("Summary:", summary)
 
 
