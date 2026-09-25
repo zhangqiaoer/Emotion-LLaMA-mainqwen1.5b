@@ -10,9 +10,9 @@ datasets:
 
       # 文本缺失模式的任务目标：每条仅由 transcript 生成，
       # 不使用音视频、数据集情感分数或原始模态标签。
-      train_text_description_path: /home/zy/mywork/cmumosi-process/text_semantic_annotations/deepseek-v4-flash-0731-v3-concise/train.jsonl
-      valid_text_description_path: /home/zy/mywork/cmumosi-process/text_semantic_annotations/deepseek-v4-flash-0731-v3-concise/valid.jsonl
-      test_text_description_path: /home/zy/mywork/cmumosi-process/text_semantic_annotations/deepseek-v4-flash-0731-v3-concise/test.jsonl
+      train_text_description_path: /home/zy/mywork/cmumosi-process/text_semantic_annotations/deepseek-v4.1-flash-v3-concise/train.jsonl
+      valid_text_description_path: /home/zy/mywork/cmumosi-process/text_semantic_annotations/deepseek-v4.1-flash-v3-concise/valid.jsonl
+      test_text_description_path: /home/zy/mywork/cmumosi-process/text_semantic_annotations/deepseek-v4.1-flash-v3-concise/test.jsonl
 
 
 

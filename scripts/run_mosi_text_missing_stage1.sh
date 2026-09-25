@@ -16,7 +16,7 @@ GPU_ID="${GPU_ID:-0}"
 MODE="${MODE:?MODE must be one of 1, 4, 5}"
 case "$MODE" in 1|4|5) ;; *) echo "MODE 必须为 1/4/5" >&2; exit 2;; esac
 
-ANN_ROOT="${ANN_ROOT:-/home/zy/mywork/cmumosi-process/text_semantic_annotations/deepseek-v4-flash-0731-v3-concise}"
+ANN_ROOT="${ANN_ROOT:-/home/zy/mywork/cmumosi-process/text_semantic_annotations/deepseek-v4.1-flash-v3-concise}"
 "$PYTHON_BIN" - "$ANN_ROOT" <<'PY'
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
