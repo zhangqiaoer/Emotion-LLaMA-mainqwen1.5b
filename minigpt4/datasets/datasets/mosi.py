@@ -37,6 +37,7 @@ class MOSIImaginationDataset(Dataset):
         vision_feat_dir=None,
         include_sentiment_in_answer=True,
         external_description_path=None,
+        text_description_path=None,
         use_dynamic_spi_prompt=False,
         preserve_temporal_features=False,
         use_aligned_observed_evidence_prompt=False,
@@ -60,6 +61,35 @@ class MOSIImaginationDataset(Dataset):
 
         self.audio_feat_dir = audio_feat_dir
         self.vision_feat_dir = vision_feat_dir
+        # 文本缺失时不再把原台词当作“想象”目标，而是读取仅由
+        # transcript 标注的文本特异性情感语义，避免把任务退化为逐字转写。
+        self.text_descriptions = {}
+        if text_description_path:
+            with open(text_description_path, "r", encoding="utf-8") as stream:
+                raw = stream.read().strip()
+            if raw:
+                try:
+                    payload = json.loads(raw)
+                except json.JSONDecodeError:
+                    # JSONL 的首行同样以“{”开头，不能根据首字符
+                    # 判断格式；整文件解析失败后再逐行解析。
+                    payload = None
+                if payload is not None:
+                    if isinstance(payload, dict):
+                        payload = payload.get("mapping", payload)
+                        rows = [
+                            {"sample_id": key, **(value if isinstance(value, dict) else {"text_description": value})}
+                            for key, value in payload.items()
+                        ]
+                    else:
+                        rows = payload
+                else:
+                    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+                for row in rows:
+                    sample_id = str(row.get("sample_id", row.get("id", ""))).strip()
+                    description = str(row.get("text_description", "")).strip()
+                    if sample_id and description:
+                        self.text_descriptions[sample_id] = description
         # 旧实验默认仍生成描述和分数；gated V2 会关闭该选项，
         # 让语言模型只学习描述，情感分数交给独立回归头。
         self.include_sentiment_in_answer = include_sentiment_in_answer
@@ -137,11 +167,7 @@ class MOSIImaginationDataset(Dataset):
 
             output_fields = []
             if self.generation_target_type != "score_only" and "text" in target:
-                output_fields.append(
-                    "[Semantic Description]"
-                    if self.use_dynamic_spi_prompt
-                    else "[Utterance]"
-                )
+                output_fields.append("[Text Description]")
             if self.generation_target_type != "score_only" and "audio" in target:
                 output_fields.append("[Audio Description]")
             if self.generation_target_type != "score_only" and "vision" in target:
@@ -225,6 +251,7 @@ class MOSIImaginationDataset(Dataset):
             text_content = s["utterance"]
             audio_desc = s["audio_description"]
             vision_desc = s["video_description"]
+            text_desc = self.text_descriptions.get(str(v_id), "")
             # 嵌套获取 sentiment_score
             sentiment_score = s["label"]["sentiment_score"]
 
@@ -239,12 +266,12 @@ class MOSIImaginationDataset(Dataset):
             if "text" in visible_modes:
                 visible_parts.append(f"[Input Utterance]: {text_content}")
             if "text" in target_modes:
-                text_prefix = (
-                    "[Semantic Description]"
-                    if self.use_dynamic_spi_prompt
-                    else "[Utterance]"
-                )
-                target_parts.append(f"{text_prefix}: {text_content}")
+                if not text_desc:
+                    raise KeyError(
+                        f"文本缺失模式 m{self.missing_mode} 缺少 sample_id={v_id} "
+                        "的 text_description；禁止回退到原始台词"
+                    )
+                target_parts.append(f"[Text Description]: {text_desc}")
 
             # 2. Audio
             if "audio" in visible_modes:
@@ -414,6 +441,7 @@ class MOSIImaginationDataset(Dataset):
                 # 三步轨迹 cold-start 只在训练期间把完整样本的语义标注当作
                 # privileged supervision；推理 prompt 不会读取这些字段。
                 "raw_utterance": text_content,
+                "text_description": text_desc,
                 "audio_description": audio_desc,
                 "vision_description": vision_desc,
                 "sample_id": v_id,

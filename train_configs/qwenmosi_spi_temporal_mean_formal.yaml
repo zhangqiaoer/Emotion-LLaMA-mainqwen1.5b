@@ -34,6 +34,8 @@ datasets:
       include_sentiment_in_answer: false
       use_dynamic_spi_prompt: true
       preserve_temporal_features: true
+      generation_target_type: description_only
+      prompt_ablation_variant: legacy_append
 
 run:
   task: mosi_pretrain

@@ -1,0 +1,52 @@
+datasets:
+  mosi_imagination:
+    data_type: text
+
+
+    build_info:
+      train_jsonl: /home/zy/mywork/cmumosi-process/train/train.json           # a.jsonl
+      valid_jsonl: /home/zy/mywork/cmumosi-process/valid/valid.json           # a.jsonl
+      test_jsonl: /home/zy/mywork/cmumosi-process/test/test.json
+
+      # 文本缺失模式的任务目标：每条仅由 transcript 生成，
+      # 不使用音视频、数据集情感分数或原始模态标签。
+      train_text_description_path: /home/zy/mywork/cmumosi-process/text_semantic_annotations/deepseek-v4-flash-0731-v3-concise/train.jsonl
+      valid_text_description_path: /home/zy/mywork/cmumosi-process/text_semantic_annotations/deepseek-v4-flash-0731-v3-concise/valid.jsonl
+      test_text_description_path: /home/zy/mywork/cmumosi-process/text_semantic_annotations/deepseek-v4-flash-0731-v3-concise/test.jsonl
+
+
+
+
+      train_audio_feat_dir: /home/zy/mywork/cmumosi-process/feature/trainaudio
+      train_vision_feat_dir: /home/zy/mywork/cmumosi-process/feature/trainvideo
+
+      valid_audio_feat_dir: /home/zy/mywork/cmumosi-process/feature/validaudio
+      valid_vision_feat_dir: /home/zy/mywork/cmumosi-process/feature/validvideo
+
+      test_audio_feat_dir: /home/zy/mywork/cmumosi-process/feature/testaudio
+      test_vision_feat_dir: /home/zy/mywork/cmumosi-process/feature/testvideo
+
+      # train_jsonl: /home/zy/mywork/MOSEI/train/train.json           # a.jsonl
+      # valid_jsonl: /home/zy/mywork/MOSEI/valid/valid.json          # a.jsonl
+      # test_jsonl: /home/zy/mywork/MOSEI/test/test.json
+
+
+
+
+      # train_audio_feat_dir: /home/zy/mywork/MOSEI/feature/trainaudio
+      # train_vision_feat_dir: /home/zy/mywork/MOSEI/feature/trainvideo
+
+      # valid_audio_feat_dir: /home/zy/mywork/MOSEI/feature/validaudio
+      # valid_vision_feat_dir: /home/zy/mywork/MOSEI/feature/validvideo
+
+      # test_audio_feat_dir: /home/zy/mywork/MOSEI/feature/testaudio
+      # test_vision_feat_dir: /home/zy/mywork/MOSEI/feature/testvideo
+
+
+      audio_dim: 1024
+      vision_dim: 1024
+
+
+
+      # 固定实验条件（关键！）
+      missing_mode: 6

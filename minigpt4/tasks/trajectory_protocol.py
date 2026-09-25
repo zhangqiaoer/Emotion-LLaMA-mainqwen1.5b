@@ -3,7 +3,14 @@
 import re
 
 
-FIELDS = {2: "Audio Description", 3: "Visual Description", 6: "Audio Description"}
+MODE_FIELDS = {
+    1: ("Text Description",),
+    2: ("Audio Description",),
+    3: ("Visual Description",),
+    4: ("Text Description", "Audio Description"),
+    5: ("Text Description", "Visual Description"),
+    6: ("Audio Description", "Visual Description"),
+}
 def _compact_words(text, max_words):
     """按完整短句压缩，优先删除重复句，而不是盲目截断前 N 个 token。"""
     text = " ".join(str(text).split())
@@ -60,9 +67,9 @@ def _compact_modality_description(description, max_cues=6, max_words=48):
 
 
 def expected_fields(mode):
-    if mode not in FIELDS:
-        raise ValueError("首轮轨迹实验仅支持 m2/m3/m6，禁止默默扩展其他模式")
-    return [FIELDS[mode]] + (["Visual Description"] if mode == 6 else [])
+    if mode not in MODE_FIELDS:
+        raise ValueError("第二阶段仅支持六种非空缺失模式 m1–m6")
+    return list(MODE_FIELDS[mode])
 
 
 def build_actor_prompt(stage1_prompt, mode, route="trajectory"):
@@ -72,8 +79,14 @@ def build_actor_prompt(stage1_prompt, mode, route="trajectory"):
         return stage1_prompt
     if route != "trajectory":
         raise ValueError(route)
-    observed = {2: "Text, Vision", 3: "Text, Audio", 6: "Text"}[mode]
-    missing = {2: "Audio", 3: "Vision", 6: "Audio, Vision"}[mode]
+    observed = {
+        1: "Audio, Vision", 2: "Text, Vision", 3: "Text, Audio",
+        4: "Vision", 5: "Audio", 6: "Text",
+    }[mode]
+    missing = {
+        1: "Text", 2: "Audio", 3: "Vision",
+        4: "Text, Audio", 5: "Text, Vision", 6: "Audio, Vision",
+    }[mode]
     inputs = stage1_prompt.split("### INPUTS:\n", 1)
     if len(inputs) != 2 or "### OUTPUT:" not in inputs[1]:
         raise ValueError("Stage1 legacy prompt 缺少 INPUTS/OUTPUT 边界")
@@ -196,14 +209,21 @@ def build_cold_start_target(sample, mode, route="trajectory"):
     if route != "trajectory":
         raise ValueError(route)
     utterance = _compact_words(sample["raw_utterance"][0], 24)
+    text_semantics = _compact_words(sample.get("text_description", [""])[0], 36)
     audio = _compact_words(sample["audio_description"][0], 36)
     vision = _compact_words(sample["vision_description"][0], 36)
-    if mode == 2:
+    if mode == 1:
+        observed = f"Acoustic cues: {audio} Visual cues: {vision}"
+    elif mode == 2:
         observed = f"Text: {utterance} Visual cues: {vision}"
     elif mode == 3:
         observed = f"Text: {utterance} Acoustic cues: {audio}"
-    else:
+    elif mode == 6:
         observed = f"Text: {utterance}"
+    elif mode == 4:
+        observed = f"Visual cues: {vision}"
+    else:
+        observed = f"Acoustic cues: {audio}"
     return (
         "<step1>\n"
         f"[Observed Evidence]: {observed}\n"

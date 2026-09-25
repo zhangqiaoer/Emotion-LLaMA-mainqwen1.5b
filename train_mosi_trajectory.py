@@ -19,7 +19,7 @@ def parse_args():
     parser.add_argument("--cfg-path", default="train_configs/qwenmosi_spi_temporal_mean_formal.yaml")
     parser.add_argument("--stage1-checkpoint", required=True)
     parser.add_argument("--output-dir", required=True)
-    parser.add_argument("--mode", type=int, choices=[2, 3, 6], default=3)
+    parser.add_argument("--mode", type=int, choices=[1, 2, 3, 4, 5, 6], default=3)
     parser.add_argument("--route", choices=["single", "trajectory"], default="trajectory")
     parser.add_argument("--reflection-weight", type=float, default=0.0)
     parser.add_argument("--observed-score-path", default="")
@@ -214,6 +214,7 @@ def main():
         dataset = MOSIImaginationDataset(
             jsonl_path=info[f"{split}_jsonl"], missing_mode=args.mode,
             audio_feat_dir=info[f"{split}_audio_feat_dir"], vision_feat_dir=info[f"{split}_vision_feat_dir"],
+            text_description_path=info.get(f"{split}_text_description_path"),
             include_sentiment_in_answer=False, use_dynamic_spi_prompt=True,
             preserve_temporal_features=True, prompt_ablation_variant="legacy_append",
         )
