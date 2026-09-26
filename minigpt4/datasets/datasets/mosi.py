@@ -43,6 +43,7 @@ class MOSIImaginationDataset(Dataset):
         use_aligned_observed_evidence_prompt=False,
         prompt_ablation_variant="legacy_append",
         generation_target_type=None,
+        text_description_field="Text Description",
     ):
 
         assert missing_mode in self.MODE_CONFIG
@@ -61,6 +62,11 @@ class MOSIImaginationDataset(Dataset):
 
         self.audio_feat_dir = audio_feat_dir
         self.vision_feat_dir = vision_feat_dir
+        self.text_description_field = str(text_description_field).strip()
+        if self.text_description_field not in {"Text Description", "Semantic Description"}:
+            raise ValueError(
+                f"Unsupported text_description_field={self.text_description_field}"
+            )
         # 文本缺失时不再把原台词当作“想象”目标，而是读取仅由
         # transcript 标注的文本特异性情感语义，避免把任务退化为逐字转写。
         self.text_descriptions = {}
@@ -167,7 +173,7 @@ class MOSIImaginationDataset(Dataset):
 
             output_fields = []
             if self.generation_target_type != "score_only" and "text" in target:
-                output_fields.append("[Text Description]")
+                output_fields.append(f"[{self.text_description_field}]")
             if self.generation_target_type != "score_only" and "audio" in target:
                 output_fields.append("[Audio Description]")
             if self.generation_target_type != "score_only" and "vision" in target:
@@ -271,7 +277,7 @@ class MOSIImaginationDataset(Dataset):
                         f"文本缺失模式 m{self.missing_mode} 缺少 sample_id={v_id} "
                         "的 text_description；禁止回退到原始台词"
                     )
-                target_parts.append(f"[Text Description]: {text_desc}")
+                target_parts.append(f"[{self.text_description_field}]: {text_desc}")
 
             # 2. Audio
             if "audio" in visible_modes:

@@ -124,6 +124,11 @@ def main():
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     source_cfg = saved.get("config", {})
     source_model_cfg = source_cfg.get("model", source_cfg.get("model_cfg", {}))
+    source_build_info = (
+        source_cfg.get("datasets", {})
+        .get("mosi_imagination", {})
+        .get("build_info", {})
+    )
     # Stage 2 必须精确继承 Stage 1 的输入架构。早期 SPI-SFT Head
     # 使用 utterance-level 特征，后续版才增加 TemporalResampler；
     # 不得为了复用新配置而向旧 checkpoint 凭空添加随机模块。
@@ -133,6 +138,11 @@ def main():
             "temporal_resampler" in name or "temporal_missing_tokens" in name
             for name in saved["model"]
         )
+    )
+    source_text_field = (
+        "Text Description"
+        if any(key.endswith("text_description_path") for key in source_build_info)
+        else "Semantic Description"
     )
     cfg.model_cfg["use_temporal_resampler"] = source_uses_temporal
     if not source_uses_temporal:
@@ -229,6 +239,7 @@ def main():
             jsonl_path=info[f"{split}_jsonl"], missing_mode=args.mode,
             audio_feat_dir=info[f"{split}_audio_feat_dir"], vision_feat_dir=info[f"{split}_vision_feat_dir"],
             text_description_path=info.get(f"{split}_text_description_path"),
+            text_description_field=source_text_field,
             include_sentiment_in_answer=False, use_dynamic_spi_prompt=True,
             preserve_temporal_features=source_uses_temporal,
             prompt_ablation_variant="legacy_append",

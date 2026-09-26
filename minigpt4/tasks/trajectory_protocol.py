@@ -182,7 +182,14 @@ def validate_description(description, mode):
         return None
     fields = expected_fields(mode)
     headers = re.findall(r"\[([^\[\]]+)\]\s*:", description)
-    if headers != fields or not description.startswith("[" + fields[0] + "]:"):
+    # 早期 SPI-SFT 使用 Semantic Description，新标注协议使用
+    # Text Description；二者表示同一文本模态语义，仅字段名变化。
+    normalized_headers = [
+        "Text Description" if header == "Semantic Description" else header
+        for header in headers
+    ]
+    first_header = headers[0] if headers else ""
+    if normalized_headers != fields or not description.startswith("[" + first_header + "]:"):
         return None
     bodies = re.split(r"\[[^\[\]]+\]\s*:", description)[1:]
     if not all(body.strip() for body in bodies):
