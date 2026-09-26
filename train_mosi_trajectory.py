@@ -121,8 +121,24 @@ def main():
     cfg = Config(SimpleNamespace(cfg_path=args.cfg_path, options=[
         f"datasets.mosi_imagination.build_info.missing_mode={args.mode}",
     ]))
-    if not cfg.model_cfg.get("use_spi_sft_head") or not cfg.model_cfg.get("use_temporal_resampler"):
-        raise ValueError("必须使用已确认的 Temporal＋description mean Stage1 配置")
+    saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    source_cfg = saved.get("config", {})
+    source_model_cfg = source_cfg.get("model", source_cfg.get("model_cfg", {}))
+    # Stage 2 必须精确继承 Stage 1 的输入架构。早期 SPI-SFT Head
+    # 使用 utterance-level 特征，后续版才增加 TemporalResampler；
+    # 不得为了复用新配置而向旧 checkpoint 凭空添加随机模块。
+    source_uses_temporal = bool(
+        source_model_cfg.get("use_temporal_resampler", False)
+        or any(
+            "temporal_resampler" in name or "temporal_missing_tokens" in name
+            for name in saved["model"]
+        )
+    )
+    cfg.model_cfg["use_temporal_resampler"] = source_uses_temporal
+    if not source_uses_temporal:
+        cfg.model_cfg["temporal_num_tokens"] = 1
+    if not cfg.model_cfg.get("use_spi_sft_head"):
+        raise ValueError("Stage 2 需要带有 SPI regression head 的 Stage 1 checkpoint")
     if cfg.model_cfg.get("spi_use_observed_fusion", False):
         raise ValueError("不能混入融合回归头")
     info = cfg.datasets_cfg.mosi_imagination.build_info
@@ -130,8 +146,6 @@ def main():
         raise ValueError("固定评分器要求原 legacy_append prompt")
     if info.get("use_aligned_observed_evidence_prompt", False) or info.get("external_description_path"):
         raise ValueError("禁止隐式加入已观测描述或外部 target")
-    saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
-    source_cfg = saved.get("config", {})
     if source_cfg:
         source_mode = source_cfg.get("datasets", {}).get("mosi_imagination", {}).get("build_info", {}).get("missing_mode")
         if source_mode is not None and int(source_mode) != args.mode:
@@ -216,7 +230,8 @@ def main():
             audio_feat_dir=info[f"{split}_audio_feat_dir"], vision_feat_dir=info[f"{split}_vision_feat_dir"],
             text_description_path=info.get(f"{split}_text_description_path"),
             include_sentiment_in_answer=False, use_dynamic_spi_prompt=True,
-            preserve_temporal_features=True, prompt_ablation_variant="legacy_append",
+            preserve_temporal_features=source_uses_temporal,
+            prompt_ablation_variant="legacy_append",
         )
         dataset.debug_limit = -1
         selected = Subset(dataset, list(range(min(limit, len(dataset))))) if limit else dataset
