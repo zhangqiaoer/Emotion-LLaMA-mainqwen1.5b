@@ -9,7 +9,7 @@ import torch
 
 from minigpt4.tasks.trajectory_protocol import (
     build_actor_prompt, build_check_prompt, build_cold_start_target, extract_description,
-    extract_reward_description, extract_trajectory_descriptions, parse_check,
+    expected_fields, extract_reward_description, extract_trajectory_descriptions, parse_check,
     trajectory_format_score,
 )
 
@@ -346,19 +346,33 @@ class TrajectoryEngine:
             else all(item is not None for item in pair)
             for pair in strict_pairs
         ], device=self.actor.device)
-        # epoch 0/1 对宽松可解析轨迹分别保留 50%/25% 奖励；
-        # 从 epoch 2 起只有严格三阶段格式能获完整 task/semantic/progress 奖励。
-        loose_scale = max(0.0, 0.5 - 0.25 * self.current_epoch)
-        curriculum_scale = torch.where(
-            strict_valid,
-            torch.ones_like(rewards),
-            torch.full_like(rewards, loose_scale),
+        # 双缺失模式必须同时输出两个指定字段。若只完成一个字段，即使评分器
+        # 能从残缺描述给出分数，也不能获得任何任务或语义奖励，避免策略通过
+        # 省略字段缩短输出而获得相对优势（m6 的格式坍缩根因）。
+        hard_multifield_gate = (
+            cfg.strict_multifield_gate and len(expected_fields(cfg.mode)) > 1
         )
-        rewards = rewards * curriculum_scale
-        valid_mask = torch.tensor(
-            [pred is not None for pred in predictions], device=self.actor.device
-        )
-        rewards = torch.where(valid_mask, rewards, torch.full_like(rewards, -1.5))
+        if hard_multifield_gate:
+            curriculum_scale = strict_valid.to(dtype=rewards.dtype)
+            rewards = torch.where(
+                strict_valid,
+                rewards,
+                torch.full_like(rewards, -cfg.invalid_format_penalty),
+            )
+        else:
+            # epoch 0/1 对宽松可解析轨迹分别保留 50%/25% 奖励；
+            # 从 epoch 2 起只有严格格式能获完整 task/semantic/progress 奖励。
+            loose_scale = max(0.0, 0.5 - 0.25 * self.current_epoch)
+            curriculum_scale = torch.where(
+                strict_valid,
+                torch.ones_like(rewards),
+                torch.full_like(rewards, loose_scale),
+            )
+            rewards = rewards * curriculum_scale
+            valid_mask = torch.tensor(
+                [pred is not None for pred in predictions], device=self.actor.device
+            )
+            rewards = torch.where(valid_mask, rewards, torch.full_like(rewards, -1.5))
         progress = (
             torch.zeros_like(rewards) if cfg.route == "single" else
             progress_rewards(

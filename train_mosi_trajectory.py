@@ -26,6 +26,10 @@ def parse_args():
     parser.add_argument("--semantic-weight", type=float, default=0.1)
     parser.add_argument("--semantic-model", default="/home/zy/mywork/pretrainedModels/multilingual-e5-base")
     parser.add_argument("--format-weight", type=float, default=0.02)
+    parser.add_argument("--strict-multifield-gate", action="store_true",
+                        help="双缺失模式字段不完整时，禁止其获得任务/语义奖励")
+    parser.add_argument("--invalid-format-penalty", type=float, default=2.0,
+                        help="启用双字段硬门控时，不完整输出的固定负奖励幅度")
     parser.add_argument("--progress-weight", type=float, default=0.2)
     parser.add_argument("--task-weight", type=float, default=1.0)
     parser.add_argument("--polarity-weight", type=float, default=0.2)
@@ -63,6 +67,7 @@ def parse_args():
     if any(x < 0 for x in (
         args.task_weight, args.polarity_weight, args.intensity_weight,
         args.semantic_weight, args.reflection_weight, args.format_weight,
+        args.invalid_format_penalty,
         args.progress_weight, args.kl_beta,
     )):
         parser.error("奖励／KL 权重不可为负")
