@@ -4,6 +4,7 @@
 """
 
 import json
+import re
 
 import torch
 
@@ -224,6 +225,43 @@ class TrajectoryEngine:
     def semantic_scores(self, descriptions, target):
         if self.encoder is None:
             return [0.0] * len(descriptions)
+        fields = expected_fields(self.cfg.mode)
+        if self.cfg.fieldwise_semantic_reward and len(fields) > 1:
+            def split_fields(text):
+                text = (text or "").replace(
+                    "[Semantic Description]:", "[Text Description]:"
+                )
+                values = {}
+                for field in fields:
+                    match = re.search(
+                        rf"\[{re.escape(field)}\]\s*:(.*?)"
+                        rf"(?=\s*\[[^\[\]]+\]\s*:|\s*$)",
+                        text,
+                        re.S,
+                    )
+                    values[field] = match.group(1).strip() if match else ""
+                return values
+
+            target_fields = split_fields(target)
+            candidate_fields = [split_fields(text) for text in descriptions]
+            texts = ["query: " + target_fields[field] for field in fields]
+            texts.extend(
+                "query: " + values[field]
+                for values in candidate_fields
+                for field in fields
+            )
+            with torch.no_grad():
+                vectors = self.encoder.encode(
+                    texts, normalize_embeddings=True, convert_to_tensor=True,
+                )
+            target_vectors = vectors[:len(fields)]
+            candidate_vectors = vectors[len(fields):].reshape(
+                len(descriptions), len(fields), -1
+            )
+            # 各缺失模态等权，避免一段高相似描述掩盖另一字段缺失或跑偏。
+            return (
+                candidate_vectors * target_vectors.unsqueeze(0)
+            ).sum(dim=-1).mean(dim=-1).cpu().tolist()
         with torch.no_grad():
             vectors = self.encoder.encode(
                 ["query: " + target] + ["query: " + (text or "") for text in descriptions],

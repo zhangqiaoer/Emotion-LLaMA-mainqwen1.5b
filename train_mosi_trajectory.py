@@ -24,6 +24,8 @@ def parse_args():
     parser.add_argument("--reflection-weight", type=float, default=0.0)
     parser.add_argument("--observed-score-path", default="")
     parser.add_argument("--semantic-weight", type=float, default=0.1)
+    parser.add_argument("--fieldwise-semantic-reward", action="store_true",
+                        help="对多缺失模态的每个描述字段分别计算语义相似度后等权平均")
     parser.add_argument("--semantic-model", default="/home/zy/mywork/pretrainedModels/multilingual-e5-base")
     parser.add_argument("--format-weight", type=float, default=0.02)
     parser.add_argument("--strict-multifield-gate", action="store_true",
@@ -214,7 +216,9 @@ def main():
         invariant = (
             "stage1_sha256", "mode", "route", "task_weight", "polarity_weight",
             "intensity_weight", "semantic_weight", "reflection_weight",
-            "format_weight", "progress_weight", "observed_score_sha256",
+            "format_weight", "progress_weight", "fieldwise_semantic_reward",
+            "strict_multifield_gate", "invalid_format_penalty",
+            "observed_score_sha256",
             "cold_start_epochs", "group_size",
             "policy_epochs", "max_new_tokens", "kl_beta", "clip", "seed",
         )
