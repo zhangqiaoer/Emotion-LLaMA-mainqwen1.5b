@@ -390,6 +390,8 @@ class TrajectoryEngine:
         hard_multifield_gate = (
             cfg.strict_multifield_gate and len(expected_fields(cfg.mode)) > 1
         )
+        # 硬门控没有宽松奖励课程；统计字段保持定义，避免训练首步异常退出。
+        loose_scale = 0.0
         if hard_multifield_gate:
             curriculum_scale = strict_valid.to(dtype=rewards.dtype)
             rewards = torch.where(
