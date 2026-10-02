@@ -7,7 +7,11 @@ import tempfile
 import torch
 
 from minigpt4.datasets.datasets.mosi import MOSIImaginationDataset
-from minigpt4.models.minigpt_base import MiniGPTBase, TemporalResampler
+from minigpt4.models.minigpt_base import (
+    MiniGPTBase,
+    TemporalResampler,
+    apply_temporal_span_mask,
+)
 
 
 def main():
@@ -55,6 +59,22 @@ def main():
     tokens = resampler(batch["audio_feature"], batch["audio_attn_mask"])
     assert tokens.shape == (2, 4, 48)
     assert torch.isfinite(tokens).all()
+
+    masked_features, masked_attn = apply_temporal_span_mask(
+        batch["vision_feature"],
+        batch["vision_attn_mask"],
+        missing_ratio=0.5,
+        span_count=2,
+        randomize=False,
+    )
+    assert masked_attn.sum(dim=1).tolist() == [1, 3]
+    removed = batch["vision_attn_mask"].bool() & ~masked_attn
+    assert torch.equal(
+        masked_features[removed], torch.zeros_like(masked_features[removed])
+    )
+    partial_tokens = resampler(masked_features, masked_attn)
+    assert partial_tokens.shape == (2, 4, 48)
+    assert torch.isfinite(partial_tokens).all()
 
     hidden = torch.arange(2 * 6 * 3, dtype=torch.float32).reshape(2, 6, 3)
     targets = torch.tensor(

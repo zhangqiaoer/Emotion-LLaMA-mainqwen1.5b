@@ -51,6 +51,9 @@ class MiniGPTv2(MiniGPTBase):
             temporal_num_tokens=4,
             temporal_num_heads=8,
             temporal_dropout=0.1,
+            temporal_missing_ratio=0.0,
+            temporal_missing_modalities="",
+            temporal_missing_span_count=4,
             use_gated_sentiment_head=False,
             gated_hidden_dim=256,
             gated_dropout=0.1,
@@ -100,6 +103,9 @@ class MiniGPTv2(MiniGPTBase):
             temporal_num_tokens=temporal_num_tokens,
             temporal_num_heads=temporal_num_heads,
             temporal_dropout=temporal_dropout,
+            temporal_missing_ratio=temporal_missing_ratio,
+            temporal_missing_modalities=temporal_missing_modalities,
+            temporal_missing_span_count=temporal_missing_span_count,
             use_gated_sentiment_head=use_gated_sentiment_head,
             gated_hidden_dim=gated_hidden_dim,
             gated_dropout=gated_dropout,
@@ -215,6 +221,9 @@ class MiniGPTv2(MiniGPTBase):
         temporal_num_tokens = cfg.get("temporal_num_tokens", 4)
         temporal_num_heads = cfg.get("temporal_num_heads", 8)
         temporal_dropout = cfg.get("temporal_dropout", 0.1)
+        temporal_missing_ratio = cfg.get("temporal_missing_ratio", 0.0)
+        temporal_missing_modalities = cfg.get("temporal_missing_modalities", "")
+        temporal_missing_span_count = cfg.get("temporal_missing_span_count", 4)
         # gated residual 默认关闭，只有 V2 专用 YAML 才会显式启用。
         use_gated_sentiment_head = cfg.get("use_gated_sentiment_head", False)
         gated_hidden_dim = cfg.get("gated_hidden_dim", 256)
@@ -274,6 +283,9 @@ class MiniGPTv2(MiniGPTBase):
             temporal_num_tokens=temporal_num_tokens,
             temporal_num_heads=temporal_num_heads,
             temporal_dropout=temporal_dropout,
+            temporal_missing_ratio=temporal_missing_ratio,
+            temporal_missing_modalities=temporal_missing_modalities,
+            temporal_missing_span_count=temporal_missing_span_count,
             use_gated_sentiment_head=use_gated_sentiment_head,
             gated_hidden_dim=gated_hidden_dim,
             gated_dropout=gated_dropout,

@@ -1,0 +1,74 @@
+model:
+  arch: minigpt_v2
+  model_type: pretrain
+  max_txt_len: 512
+  image_size: 448
+  end_sym: "<|im_end|>"
+  llama_model: "/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints/Qwen2.5-1.5b-instruct"
+  use_grad_checkpoint: true
+  chat_template: true
+  prompt_template: "<|im_start|>system\nYou are an emotional reasoning assistant.<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n"
+  lora_r: 64
+  lora_alpha: 16
+  low_resource: false
+
+  # 路线 B Stage1：描述生成 CE + 描述 hidden states 连续回归 MSE。
+  use_spi_sft_head: true
+  spi_head_hidden_dim: 256
+  spi_head_dropout: 0.1
+  spi_lambda_reg: 1.0
+  spi_score_bound: 3.0
+  use_gated_sentiment_head: false
+
+  use_temporal_resampler: true
+  temporal_num_tokens: 4
+  temporal_num_heads: 8
+  temporal_dropout: 0.1
+
+  # m3 部分视觉缺失：在 TemporalResampler 前遮蔽 50% 有效视觉帧。
+  temporal_missing_ratio: 0.5
+  temporal_missing_modalities: "vision"
+  temporal_missing_span_count: 4
+
+datasets:
+  mosi_imagination:
+    batch_size: 4
+    build_info:
+      missing_mode: 3
+      include_sentiment_in_answer: false
+      use_dynamic_spi_prompt: true
+      preserve_temporal_features: true
+      generation_target_type: description_only
+      prompt_ablation_variant: legacy_append
+
+run:
+  task: mosi_pretrain
+  lr_sched: "linear_warmup_cosine_lr"
+  init_lr: 1e-5
+  min_lr: 1e-6
+  warmup_lr: 1e-6
+  weight_decay: 0.05
+  max_epoch: 10
+  num_workers: 6
+  iters_per_epoch: 321
+  val_max_new_tokens: 160
+  val_do_sample: false
+  val_repetition_penalty: 1.15
+  warmup_steps: 100
+  seed: 42
+  output_dir: "/home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/checkpoints/save_checkpoint-mosi-qwen1.5b-spi-m3-partial-vision50"
+  amp: false
+  resume_ckpt_path: null
+  evaluate: false
+  train_splits: ["train"]
+  valid_splits: ["valid"]
+  device: "cuda"
+  world_size: 1
+  dist_url: "env://"
+  distributed: false
+  wandb_log: false
+  job_name: mosi_spi_m3_partial_vision50
+  early_stop: true
+  patience: 3
+  monitor: "agg_metrics"
+  monitor_mode: "max"

@@ -358,6 +358,77 @@ class TemporalResampler(nn.Module):
         return self.output_norm(queries + attended)
 
 
+def apply_temporal_span_mask(
+    features, attention_mask, missing_ratio, span_count=4, randomize=True
+):
+    """在 TemporalResampler 前把有效帧中的多个连续片段置零并屏蔽。"""
+    ratio = float(missing_ratio)
+    if ratio <= 0:
+        return features, attention_mask
+    if not 0.0 <= ratio < 1.0:
+        raise ValueError("temporal_missing_ratio must be in [0, 1)")
+    if features.ndim != 3:
+        raise ValueError("temporal span mask expects features shaped [B,T,D]")
+    if attention_mask is None:
+        attention_mask = torch.ones(
+            features.shape[:2], dtype=torch.bool, device=features.device
+        )
+    else:
+        attention_mask = attention_mask.to(
+            device=features.device, dtype=torch.bool
+        ).clone()
+    if attention_mask.shape != features.shape[:2]:
+        raise ValueError("temporal span mask must match feature shape [B,T]")
+
+    masked_features = features.clone()
+    requested_spans = max(1, int(span_count))
+    for batch_idx in range(features.size(0)):
+        valid_positions = torch.nonzero(
+            attention_mask[batch_idx], as_tuple=False
+        ).flatten()
+        valid_len = int(valid_positions.numel())
+        if valid_len <= 1:
+            continue
+        mask_len = min(int(round(valid_len * ratio)), valid_len - 1)
+        if mask_len <= 0:
+            continue
+
+        # 每段至少一个遮蔽帧、相邻 span 至少间隔一个可见帧。
+        num_spans = min(requested_spans, mask_len, valid_len - mask_len + 1)
+        span_lengths = [mask_len // num_spans] * num_spans
+        for idx in range(mask_len % num_spans):
+            span_lengths[idx] += 1
+
+        remaining_gap = valid_len - mask_len - (num_spans - 1)
+        gap_extras = [0] * (num_spans + 1)
+        if remaining_gap > 0:
+            if randomize:
+                draws = torch.randint(
+                    0, num_spans + 1, (remaining_gap,), device=features.device
+                )
+                for value in draws.tolist():
+                    gap_extras[value] += 1
+            else:
+                for idx in range(remaining_gap):
+                    gap_extras[idx % (num_spans + 1)] += 1
+
+        local_mask = torch.zeros(
+            valid_len, dtype=torch.bool, device=features.device
+        )
+        cursor = gap_extras[0]
+        for span_idx, current_len in enumerate(span_lengths):
+            local_mask[cursor:cursor + current_len] = True
+            cursor += current_len
+            if span_idx < num_spans - 1:
+                cursor += 1 + gap_extras[span_idx + 1]
+
+        positions_to_mask = valid_positions[local_mask]
+        attention_mask[batch_idx, positions_to_mask] = False
+        masked_features[batch_idx, positions_to_mask] = 0
+
+    return masked_features, attention_mask
+
+
 class MiniGPTBase(BaseModel):
     """
     Base class for MiniGPT-4 and MiniGPT-v2
@@ -392,6 +463,9 @@ class MiniGPTBase(BaseModel):
         temporal_num_tokens=4,
         temporal_num_heads=8,
         temporal_dropout=0.1,
+        temporal_missing_ratio=0.0,
+        temporal_missing_modalities="",
+        temporal_missing_span_count=4,
         use_gated_sentiment_head=False,
         gated_hidden_dim=256,
         gated_dropout=0.1,
@@ -497,6 +571,24 @@ class MiniGPTBase(BaseModel):
         self.audio_temporal_resampler = None
         self.vision_temporal_resampler = None
         self.temporal_missing_tokens = None
+        self.temporal_missing_ratio = float(temporal_missing_ratio)
+        if not 0.0 <= self.temporal_missing_ratio < 1.0:
+            raise ValueError("temporal_missing_ratio must be in [0, 1)")
+        if isinstance(temporal_missing_modalities, str):
+            raw_modalities = temporal_missing_modalities.split(",")
+        else:
+            raw_modalities = temporal_missing_modalities or []
+        self.temporal_missing_modalities = {
+            str(value).strip().lower()
+            for value in raw_modalities
+            if str(value).strip()
+        }
+        invalid_modalities = self.temporal_missing_modalities - {"audio", "vision"}
+        if invalid_modalities:
+            raise ValueError(
+                f"unsupported temporal missing modalities: {sorted(invalid_modalities)}"
+            )
+        self.temporal_missing_span_count = max(1, int(temporal_missing_span_count))
         if self.use_temporal_resampler:
             resampler_kwargs = dict(
                 input_dim=1024,
@@ -1143,6 +1235,19 @@ class MiniGPTBase(BaseModel):
                     missing_mode = missing_mode[0].item()
                 use_text, use_audio, use_vision = self.parse_missing_mode(missing_mode)
 
+                # 部分缺失实验允许目标模态保留未遮蔽的真实帧。例如 m3 配置
+                # vision + 0.5 时仍预测视觉描述，但输入 50% 可见视觉时序。
+                partial_audio = (
+                    self.temporal_missing_ratio > 0
+                    and "audio" in self.temporal_missing_modalities
+                )
+                partial_vision = (
+                    self.temporal_missing_ratio > 0
+                    and "vision" in self.temporal_missing_modalities
+                )
+                use_audio = use_audio or partial_audio
+                use_vision = use_vision or partial_vision
+
                 audio_feature = samples.get("audio_feature", None)
                 vision_feature = samples.get("vision_feature", None)
                 audio_attn_mask = samples.get("audio_attn_mask", None)
@@ -1159,6 +1264,14 @@ class MiniGPTBase(BaseModel):
 
                     if use_audio:
                         if self.use_temporal_resampler:
+                            if partial_audio:
+                                audio_feature, audio_attn_mask = apply_temporal_span_mask(
+                                    audio_feature,
+                                    audio_attn_mask,
+                                    self.temporal_missing_ratio,
+                                    self.temporal_missing_span_count,
+                                    randomize=self.training,
+                                )
                             audio_token = self.audio_temporal_resampler(
                                 audio_feature, audio_attn_mask
                             )
@@ -1193,6 +1306,14 @@ class MiniGPTBase(BaseModel):
 
                     if use_vision:
                         if self.use_temporal_resampler:
+                            if partial_vision:
+                                vision_feature, vision_attn_mask = apply_temporal_span_mask(
+                                    vision_feature,
+                                    vision_attn_mask,
+                                    self.temporal_missing_ratio,
+                                    self.temporal_missing_span_count,
+                                    randomize=self.training,
+                                )
                             vision_token = self.vision_temporal_resampler(
                                 vision_feature, vision_attn_mask
                             )
