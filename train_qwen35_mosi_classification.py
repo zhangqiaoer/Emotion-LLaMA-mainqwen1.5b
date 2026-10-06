@@ -23,8 +23,10 @@ def category(score):
 
 
 class Classifier(nn.Module):
-    def __init__(self, path):
+    def __init__(self, path, variant='description', class_weight=3.):
         super().__init__()
+        self.variant = variant
+        self.class_weight = class_weight
         self.tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
         complete = Qwen3_5ForConditionalGeneration.from_pretrained(
             path, torch_dtype=torch.float32, local_files_only=True,
@@ -57,9 +59,16 @@ class Classifier(nn.Module):
         vision = self.vision(batch['vision_feature'].to(device), batch['vision_attn_mask'].to(device)) if visible_vision else self.missing[1][None].expand(size, -1, -1)
         sequences, labels = [], []
         for i, instruction in enumerate(batch['instruction_input']):
+            if self.variant == 'direct':
+                # 仅替换任务指令，严格保留原始输入和 soft-token 位置。
+                observed = instruction.split('### INPUTS:', 1)[1].split('### OUTPUT:', 1)[0]
+                instruction = ('Predict sentiment from the observed modalities. '
+                    'Output only [Sentiment]: Negative, Neutral, or Positive.\n'
+                    '### INPUTS:' + observed + '\n### OUTPUT:')
             # 同步修改字段白名单，避免旧指令禁止新增分类字段。
             instruction = re.sub(r'(Output only these fields in this exact order: [^\n]*)(\.\n)', r'\1, [Sentiment]\2', instruction)
-            instruction += '\nAfter the description, output exactly one final field: [Sentiment]: Negative, Neutral, or Positive. Do not output a numerical score.'
+            if self.variant != 'direct':
+                instruction += '\nAfter the description, output exactly one final field: [Sentiment]: Negative, Neutral, or Positive. Do not output a numerical score.'
             prompt = self.tokenizer.apply_chat_template(
                 [{'role': 'system', 'content': 'You are a multimodal sentiment reasoning assistant.'},
                  {'role': 'user', 'content': instruction}],
@@ -70,7 +79,8 @@ class Classifier(nn.Module):
             embeds = torch.cat([embeds, audio[i], vision[i]], dim=0)
             target = torch.full((len(embeds),), -100, device=device, dtype=torch.long)
             if training:
-                answer = batch['answer'][i] + '\n[Sentiment]: ' + category(float(batch['sentiment'][i])) + '<|im_end|>'
+                description = '' if self.variant == 'direct' else batch['answer'][i] + '\n'
+                answer = description + '[Sentiment]: ' + category(float(batch['sentiment'][i])) + '<|im_end|>'
                 answer_ids = self.tokenizer(answer, return_tensors='pt', add_special_tokens=False).input_ids.to(device)[0]
                 embeds = torch.cat([embeds, self.llm.get_input_embeddings()(answer_ids)], dim=0)
                 target = torch.cat([target, answer_ids])
@@ -87,7 +97,20 @@ class Classifier(nn.Module):
 
     def forward(self, batch):
         embeds, mask, labels = self.inputs(batch, True)
-        return self.llm(inputs_embeds=embeds, attention_mask=mask, labels=labels).loss
+        if self.variant != 'weighted':
+            return self.llm(inputs_embeds=embeds, attention_mask=mask, labels=labels).loss
+        logits = self.llm(inputs_embeds=embeds, attention_mask=mask).logits
+        # 分类区域包括字段、类别与 EOS；两部分独立均值，防止长描述淹没分类监督。
+        class_masks = torch.zeros_like(labels, dtype=torch.bool)
+        for i in range(len(batch['answer'])):
+            suffix = '[Sentiment]: ' + category(float(batch['sentiment'][i])) + '<|im_end|>'
+            count = len(self.tokenizer(suffix, add_special_tokens=False).input_ids)
+            class_masks[i, -count:] = True
+        losses = torch.nn.functional.cross_entropy(logits[:, :-1].float().reshape(-1, logits.size(-1)), labels[:, 1:].reshape(-1), reduction='none', ignore_index=-100).reshape(labels.size(0), -1)
+        valid = labels[:, 1:] != -100
+        cls = class_masks[:, 1:] & valid
+        desc = ~class_masks[:, 1:] & valid
+        return losses[desc].mean() + self.class_weight * losses[cls].mean()
 
 
 @torch.no_grad()
@@ -127,6 +150,8 @@ def main():
     parser.add_argument('--output', required=True)
     parser.add_argument('--epochs', type=int, default=6)
     parser.add_argument('--smoke', action='store_true')
+    parser.add_argument('--variant', choices=['description','direct','weighted'], default='description')
+    parser.add_argument('--class-weight', type=float, default=3.)
     args = parser.parse_args()
     random.seed(42); np.random.seed(42); torch.manual_seed(42)
     output = Path(args.output); output.mkdir(parents=True, exist_ok=True)
@@ -141,7 +166,7 @@ def main():
             preserve_temporal_features=True, generation_target_type='description_only',
         )
         loaders.append(DataLoader(dataset, batch_size=1, shuffle=split=='train', collate_fn=dataset.collater))
-    model = Classifier(args.model).cuda()
+    model = Classifier(args.model, args.variant, args.class_weight).cuda()
     optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=1e-5)
     best, stale = -1., 0
     for epoch in range(1 if args.smoke else args.epochs):
