@@ -152,8 +152,10 @@ def main():
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--variant', choices=['description','direct','weighted'], default='description')
     parser.add_argument('--class-weight', type=float, default=3.)
+    # 配对复现只改变种子，默认42保持旧实验行为。
+    parser.add_argument('--seed', type=int, default=42)
     args = parser.parse_args()
-    random.seed(42); np.random.seed(42); torch.manual_seed(42)
+    random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)
     output = Path(args.output); output.mkdir(parents=True, exist_ok=True)
     (output/'config.json').write_text(json.dumps(vars(args), indent=2))
     loaders = []
