@@ -37,7 +37,8 @@ with torch.no_grad():
             ids=model.tokenizer(prefix,add_special_tokens=False,return_tensors='pt').input_ids.cuda()
             emb=torch.cat([emb,model.llm.get_input_embeddings()(ids)],dim=1)
             mask=torch.cat([mask,torch.ones_like(ids)],dim=1)
-        out=model.llm.generate(inputs_embeds=emb,attention_mask=mask,max_new_tokens=a.tokens if a.condition=='generated' else 16,do_sample=False,use_cache=True,pad_token_id=model.tokenizer.pad_token_id,eos_token_id=model.tokenizer.convert_tokens_to_ids('<|im_end|>'))
+        # 音频对照两组均须完整生成描述和类别，统一160token预算。
+        out=model.llm.generate(inputs_embeds=emb,attention_mask=mask,max_new_tokens=a.tokens,do_sample=False,use_cache=True,pad_token_id=model.tokenizer.pad_token_id,eos_token_id=model.tokenizer.convert_tokens_to_ids('<|im_end|>'))
         text=model.tokenizer.decode(out[0],skip_special_tokens=True)
         match=re.search(r'Sentiment Category:\s*(Negative|Neutral|Positive)\b',prefix+text,re.I)
         records.append({'sample_id':b['sample_id'][0],'condition':a.condition,'source_id':rows[i if a.condition=='oracle' else permutation[i]]['id'] if prefix else None,'generated':text,'generated_tokens':len(out[0]),'hit_length_limit':len(out[0])==(a.tokens if not prefix else 16),'predicted':match.group(1).title() if match else 'Invalid','target':category(float(b['sentiment'][0]))})
