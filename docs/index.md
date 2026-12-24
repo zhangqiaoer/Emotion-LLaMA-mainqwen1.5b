@@ -1,127 +1,41 @@
 ---
 layout: default
-title: Home
+title: Emotion-RL
 nav_order: 1
-description: "Emotion-LLaMA: Multimodal Emotion Recognition and Reasoning with Instruction Tuning"
+description: "Emotion-RL: 多模态后训练与高效推理研究框架"
 permalink: /
 ---
 
-# Emotion-LLaMA
-{: .fs-9 }
+# Emotion-RL
 
-Multimodal Emotion Recognition and Reasoning with Instruction Tuning
-{: .fs-6 .fw-300 }
+## 多模态情感理解的后训练强化学习框架
 
-[Get Started](getting-started/){: .btn .btn-primary .fs-5 .mb-4 .mb-md-0 .mr-2 }
-[View on GitHub](https://github.com/ZebangCheng/Emotion-LLaMA){: .btn .fs-5 .mb-4 .mb-md-0 .mr-2 }
-[Try Demo](https://huggingface.co/spaces/ZebangCheng/Emotion-LLaMA){: .btn .fs-5 .mb-4 .mb-md-0 }
+**Multimodal Post-Training & Efficient Inference**
 
----
+Emotion-RL 以 GRPO 为核心，组织多模态数据适配、模型对齐、奖励反馈、策略优化与独立评测，形成可扩展的后训练研究框架。
 
-## 📢 News
+[查看代码仓库](https://github.com/zhangqiaoer/Emotion-LLaMA-mainqwen1.5b)
 
-**[2025.07.09]** 🔥 We release the MERR dataset construction strategy at [MER-Factory](https://github.com/Lum1104/MER-Factory)!
+## 框架层次
 
-**[2024.09.27]** 🎉 Our Emotion-LLaMA has been accepted at **NeurIPS 2024**!
+- **数据与模型**：文本、音频、视觉特征，Qwen 与参数高效适配。
+- **后训练与奖励**：SFT 冷启动、组采样、任务及语义反馈、GRPO 系列策略优化。
+- **实验与评测**：任务配置、对照实验、结果分析与生成审计。
+- **高效生成扩展（规划）**：扩散生成后端、稀疏注意力、动态缓存与 GPU 算子。
 
-**[2024.09.07]** 🥉 We achieved **third place** in the MER-OV track of the MER2024 Challenge. Emotion-LLaMA is the highest-scoring model among all individual models.
+## AIHT2027 · 2.1 方向
 
-**[2024.07.10]** 🏆 Building on Emotion-LLaMA, we won the **championship** in the MER-Noise track of the MER2024 Challenge.
+[官方课题](https://modelscope.cn/active/AIHT2027)聚焦 **SGLang-Diffusion × DiffSynth 稀疏注意力与动态缓存／蒸馏协同加速**。Emotion-RL 将其作为系统层扩展方向，关注 CUDA/Triton、缓存叠加与质量约束下的端到端加速评测。
 
-**[2024.06.12]** 🔥 We have deployed an [online demo](https://huggingface.co/spaces/ZebangCheng/Emotion-LLaMA) of Emotion-LLaMA on Hugging Face.
+**当前实现以多模态情感后训练为主；上述扩散后端、稀疏算子与缓存集成尚未实现，也不等同于完成赛题验收。**
 
----
+## 文档入口
 
-## 🚀 Overview
+- [后训练方法说明]({% link GRPO.md %})：内部实现与复现参考。
+- [项目 README](https://github.com/zhangqiaoer/Emotion-LLaMA-mainqwen1.5b/blob/HEAD/README.md)：框架定位、能力状态与运行入口。
 
-Accurate emotion perception is crucial for various applications, including human-computer interaction, education, and counseling. However, traditional single-modality approaches often fail to capture the complexity of real-world emotional expressions, which are inherently multimodal. Moreover, existing Multimodal Large Language Models (MLLMs) face challenges in integrating audio and recognizing subtle facial micro-expressions.
+## 来源与兼容
 
-To address these issues, we introduce the **MERR dataset**, containing 28,618 coarse-grained and 4,487 fine-grained annotated samples across diverse emotional categories. This dataset enables models to learn from varied scenarios and generalize to real-world applications.
+项目基于 Emotion-LLaMA 与 MiniGPT-4 / MiniGPT-v2 代码基础开展研究。历史文档中的上游数据、论文成绩与 Demo 仅作为来源参考，不代表 Emotion-RL 自身成果；相关页面仍可能保留上游名称。
 
-Additionally, we propose **Emotion-LLaMA**, a model that seamlessly integrates audio, visual, and textual inputs through emotion-specific encoders. By aligning features into a shared space and employing a modified LLaMA model with instruction tuning, Emotion-LLaMA significantly enhances both emotional recognition and reasoning capabilities.
-
-![Emotion-LLaMA Framework](assets/images/framework.png)
-
----
-
-## ✨ Key Features
-
-- **Multimodal Integration**: Seamlessly combines audio, visual, and textual inputs for comprehensive emotion understanding
-- **MERR Dataset**: Comprehensive dataset with 28,618 coarse-grained and 4,487 fine-grained annotations
-- **State-of-the-art Performance**: Achieves top scores on multiple benchmarks including EMER, MER2023, and DFEW
-- **Instruction Tuning**: Enhanced emotional reasoning capabilities through multi-task instruction tuning
-- **Open Source**: Fully available for research purposes with comprehensive documentation
-
----
-
-## 🎯 Quick Links
-
-<div class="grid">
-  <div class="grid-item">
-    <h3>Getting Started</h3>
-    <p>Set up Emotion-LLaMA in minutes</p>
-    <a href="getting-started/">Installation Guide →</a>
-  </div>
-  
-  <div class="grid-item">
-    <h3>MERR Dataset</h3>
-    <p>Explore our comprehensive emotion dataset</p>
-    <a href="dataset/">Dataset Overview →</a>
-  </div>
-  
-  <div class="grid-item">
-    <h3>Training</h3>
-    <p>Train your own Emotion-LLaMA model</p>
-    <a href="training/">Training Guide →</a>
-  </div>
-  
-  <div class="grid-item">
-    <h3>Demo</h3>
-    <p>Try Emotion-LLaMA online or locally</p>
-    <a href="demo/">Demo Usage →</a>
-  </div>
-</div>
-
----
-
-## 📊 Performance Highlights
-
-### MER2023 Challenge
-- **F1 Score: 0.9036** (Audio, Visual, Text)
-- Best performance among all methods
-
-### EMER Dataset
-- **Clue Overlap: 7.83** (Best among MLLMs)
-- **Label Overlap: 6.25** (Best among MLLMs)
-
-### MER2024 Challenge
-- **Championship** in MER-Noise track
-- **3rd Place** in MER-OV track (highest individual model)
-
----
-
-## 🔬 Research Paper
-
-More details about Emotion-LLaMA are available in our [NeurIPS 2024 paper](https://arxiv.org/pdf/2406.11161).
-
-If you find our work helpful for your research, please consider giving a star ⭐ and citing our paper:
-
-```bibtex
-@inproceedings{NEURIPS2024_c7f43ada,
-  author = {Cheng, Zebang and Cheng, Zhi-Qi and He, Jun-Yan and Wang, Kai and Lin, Yuxiang and Lian, Zheng and Peng, Xiaojiang and Hauptmann, Alexander},
-  booktitle = {Advances in Neural Information Processing Systems},
-  title = {Emotion-LLaMA: Multimodal Emotion Recognition and Reasoning with Instruction Tuning},
-  year = {2024}
-}
-```
-
----
-
-## 📞 Contact
-
-Feel free to contact us if you have any questions or suggestions!
-
-- **GitHub Issues**: [Report issues or ask questions](https://github.com/ZebangCheng/Emotion-LLaMA/issues)
-- **Paper**: [Read our NeurIPS 2024 paper](https://arxiv.org/pdf/2406.11161)
-- **Demo**: [Try the online demo](https://huggingface.co/spaces/ZebangCheng/Emotion-LLaMA)
-
+为兼容既有训练配置，保留 `minigpt4` 包名、任务标识与当前仓库地址。上游版权、引用和许可证保持不变。

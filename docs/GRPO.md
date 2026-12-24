@@ -1,4 +1,12 @@
-# GRPO 后训练方法详解
+---
+layout: default
+title: 后训练方法
+nav_order: 2
+---
+
+# Emotion-RL · 后训练方法参考
+
+本文档是 Emotion-RL 算法层的内部实现参考，保留具体研究细节；框架定位与技术路线见根目录 README。内容不代表扩散生成加速模块已实现。
 
 本文档说明本仓库中 GRPO（Group Relative Policy Optimization）系列后训练的实现细节、奖励设计、配置项与复现方式。所有结论均对应仓库代码，便于二次开发与论文写作。
 
