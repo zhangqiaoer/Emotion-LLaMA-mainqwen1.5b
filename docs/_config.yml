@@ -1,11 +1,12 @@
 # Site settings
-title: Emotion-LLaMA
-description: Multimodal Emotion Recognition and Reasoning with Instruction Tuning
-baseurl: "/Emotion-LLaMA/docs"
-url: "https://zebangcheng.github.io"
+title: Emotion-RL
+description: Multimodal Post-Training and Efficient Inference Research Framework
+# Keep the existing repository slug; adjust if a custom domain is configured.
+baseurl: "/Emotion-LLaMA-mainqwen1.5b"
+url: "https://zhangqiaoer.github.io"
 
-# Repository
-repository: ZebangCheng/Emotion-LLaMA
+# Repository (project branding does not rename the remote repository)
+repository: zhangqiaoer/Emotion-LLaMA-mainqwen1.5b
 
 # Theme (works both locally and on GitHub Pages)
 remote_theme: just-the-docs/just-the-docs@v0.8.2
@@ -29,18 +30,18 @@ heading_anchors: true
 
 # Aux links
 aux_links:
-  "GitHub Repository":
+  "Emotion-RL Repository":
+    - "https://github.com/zhangqiaoer/Emotion-LLaMA-mainqwen1.5b"
+  "AIHT2027 Topics":
+    - "https://modelscope.cn/active/AIHT2027"
+  "Upstream Emotion-LLaMA":
     - "https://github.com/ZebangCheng/Emotion-LLaMA"
-  "Paper (arXiv)":
-    - "https://arxiv.org/pdf/2406.11161"
-  "Online Demo":
-    - "https://huggingface.co/spaces/ZebangCheng/Emotion-LLaMA"
 
 # Aux links in new tab
 aux_links_new_tab: true
 
 # Footer content
-footer_content: "Copyright &copy; 2024 Emotion-LLaMA. Distributed under the <a href=\"https://github.com/ZebangCheng/Emotion-LLaMA/blob/main/LICENSE.md\">BSD 3-Clause License</a>."
+footer_content: "Emotion-RL. Based on Emotion-LLaMA and MiniGPT-4 / MiniGPT-v2. Original copyrights and <a href=\"https://github.com/zhangqiaoer/Emotion-LLaMA-mainqwen1.5b/blob/HEAD/LICENSE.md\">license notices</a> are retained."
 
 # Back to top link
 back_to_top: true
