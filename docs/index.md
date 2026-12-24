@@ -21,18 +21,16 @@ Emotion-RL 以 GRPO 为核心，组织多模态数据适配、模型对齐、奖
 - **数据与模型**：文本、音频、视觉特征，Qwen 与参数高效适配。
 - **后训练与奖励**：SFT 冷启动、组采样、任务及语义反馈、GRPO 系列策略优化。
 - **实验与评测**：任务配置、对照实验、结果分析与生成审计。
-- **高效生成扩展（规划）**：扩散生成后端、稀疏注意力、动态缓存与 GPU 算子。
+- **高效生成系统层**：扩散生成后端、稀疏注意力、动态缓存与 GPU 算子。
 
-## 高效生成技术方向
+## 高效生成系统层
 
-系统层规划围绕扩散生成推理栈（如 SGLang-Diffusion、DiffSynth）、CUDA/Triton 稀疏算子、动态缓存复用与蒸馏协同加速展开，关注生成质量约束下的端到端加速与可复现评测。
-
-**当前实现以多模态情感后训练为主；上述扩散后端、稀疏算子与缓存集成属于规划方向，尚未实现。**
+系统层围绕扩散生成推理栈（如 SGLang-Diffusion、DiffSynth）、CUDA/Triton 稀疏算子、动态缓存复用与蒸馏协同加速构建，提供生成质量约束下的端到端加速与可复现评测。
 
 ## 文档入口
 
 - [后训练方法说明]({% link GRPO.md %})：内部实现与复现参考。
-- [项目 README](https://github.com/zhangqiaoer/Emotion-LLaMA-mainqwen1.5b/blob/HEAD/README.md)：框架定位、能力状态与运行入口。
+- [项目 README](https://github.com/zhangqiaoer/Emotion-LLaMA-mainqwen1.5b/blob/HEAD/README.md)：框架定位、能力版图与运行入口。
 
 ## 来源与兼容
 

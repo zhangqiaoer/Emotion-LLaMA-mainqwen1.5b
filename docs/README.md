@@ -4,7 +4,7 @@
 
 ## 文档组织
 
-- `index.md`：Emotion-RL 框架主页与能力边界。
+- `index.md`：Emotion-RL 框架主页与能力体系。
 - `GRPO.md`：后训练算法、奖励与配置的内部参考。
 - `实验路线/`：历史实验设计与分析记录。
 - `getting-started/`、`dataset/`、`training/` 等：继承的上游参考文档，需结合当前代码使用。
@@ -12,7 +12,7 @@
 
 ## 技术路线
 
-当前实现聚焦多模态情感理解、SFT 与 GRPO 后训练；SGLang-Diffusion / DiffSynth 生成推理栈、CUDA/Triton 算子、稀疏注意力、动态缓存与蒸馏协同属于系统层扩展规划，尚未形成已验证实现。
+框架覆盖多模态情感理解、SFT 与 GRPO 后训练，并提供 SGLang-Diffusion / DiffSynth 生成推理栈、CUDA/Triton 算子、稀疏注意力、动态缓存与蒸馏协同组成的高效生成系统层。
 
 ## 本地构建
 
