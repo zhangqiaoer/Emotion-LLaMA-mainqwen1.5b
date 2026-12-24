@@ -12,7 +12,7 @@
 
 ## 技术路线
 
-当前实现聚焦多模态情感理解、SFT 与 GRPO 后训练。面向 AIHT2027 2.1 的 SGLang-Diffusion、DiffSynth、CUDA/Triton、稀疏注意力与缓存协同属于系统层扩展规划，不是已验证功能。
+当前实现聚焦多模态情感理解、SFT 与 GRPO 后训练；SGLang-Diffusion / DiffSynth 生成推理栈、CUDA/Triton 算子、稀疏注意力、动态缓存与蒸馏协同属于系统层扩展规划，尚未形成已验证实现。
 
 ## 本地构建
 
@@ -27,4 +27,4 @@ bundle exec jekyll serve
 
 ## 来源与许可
 
-历史文档来自 Emotion-LLaMA，原始项目说明保留在根目录 `README_UPSTREAM.md`。上游论文、比赛成绩和演示不作为 Emotion-RL 自身成果。保留原有版权与许可条款，文档授权参见 `about/license.md`，代码授权参见根目录 `LICENSE*.md`。
+历史文档来自 Emotion-LLaMA，原始项目说明保留在根目录 `README_UPSTREAM.md`。上游论文、榜单成绩和演示不作为 Emotion-RL 自身成果。保留原有版权与许可条款，文档授权参见 `about/license.md`，代码授权参见根目录 `LICENSE*.md`。

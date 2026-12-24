@@ -32,8 +32,6 @@ heading_anchors: true
 aux_links:
   "Emotion-RL Repository":
     - "https://github.com/zhangqiaoer/Emotion-LLaMA-mainqwen1.5b"
-  "AIHT2027 Topics":
-    - "https://modelscope.cn/active/AIHT2027"
   "Upstream Emotion-LLaMA":
     - "https://github.com/ZebangCheng/Emotion-LLaMA"
 
