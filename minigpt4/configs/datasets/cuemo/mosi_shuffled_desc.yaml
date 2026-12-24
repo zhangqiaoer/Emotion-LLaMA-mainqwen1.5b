@@ -1,0 +1,23 @@
+datasets:
+  mosi_shuffled_desc_sentiment:
+    data_type: text
+
+    build_info:
+      train_jsonl: /home/zy/mywork/cmumosi-process/train/train.json
+      valid_jsonl: /home/zy/mywork/cmumosi-process/valid/valid.json
+      test_jsonl: /home/zy/mywork/cmumosi-process/test/test.json
+
+      train_audio_feat_dir: /home/zy/mywork/cmumosi-process/feature/trainaudio
+      train_vision_feat_dir: /home/zy/mywork/cmumosi-process/feature/trainvideo
+
+      valid_audio_feat_dir: /home/zy/mywork/cmumosi-process/feature/validaudio
+      valid_vision_feat_dir: /home/zy/mywork/cmumosi-process/feature/validvideo
+
+      test_audio_feat_dir: /home/zy/mywork/cmumosi-process/feature/testaudio
+      test_vision_feat_dir: /home/zy/mywork/cmumosi-process/feature/testvideo
+
+      audio_dim: 1024
+      vision_dim: 1024
+      missing_mode: 6
+      shuffle_offset: 1
+      shuffle_strategy: cross_video

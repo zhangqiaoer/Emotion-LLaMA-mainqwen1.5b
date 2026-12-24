@@ -1,0 +1,31 @@
+datasets:
+  meld_imagination:
+    data_type: text
+
+
+    build_info:
+      train_jsonl: /home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/train.jsonl           # a.jsonl
+      valid_jsonl: /home/zy/mywork/Emotion-LLaMA-main/Emotion-LLaMA-main/valid.jsonl           # a.jsonl
+      test_jsonl: data/meld/test.jsonl
+
+
+
+
+      train_audio_feat_dir: /home/zy/mywork/MELD/features/audio_train
+      train_vision_feat_dir: /home/zy/mywork/MELD/features/vision_train
+
+      valid_audio_feat_dir: /home/zy/mywork/MELD/features/audio_valid
+      valid_vision_feat_dir: /home/zy/mywork/MELD/features/vision_valid
+
+      test_audio_feat_dir: /home/zy/mywork/MELD/features/audio_test
+      test_vision_feat_dir: /home/zy/mywork/MELD/features/vision_test
+
+
+
+      # 固定实验条件（关键！）
+      missing_mode: 0   # e.g. (T, V) -> generate A
+
+
+
+
+    

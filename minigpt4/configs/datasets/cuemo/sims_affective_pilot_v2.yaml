@@ -1,0 +1,14 @@
+datasets:
+  sims_affective_pilot_v2:
+    data_type: features
+    build_info:
+      train_jsonl: /home/zy/mywork/SIMS/pilot/sims_affective_pilot_qwen3max.jsonl
+      valid_jsonl: /home/zy/mywork/SIMS/pilot/sims_affective_pilot_qwen3max.jsonl
+
+      train_audio_feat_dir: /home/zy/mywork/SIMS/feature/validaudio
+      train_vision_feat_dir: /home/zy/mywork/SIMS/feature/validvideo
+
+      valid_audio_feat_dir: /home/zy/mywork/SIMS/feature/validaudio
+      valid_vision_feat_dir: /home/zy/mywork/SIMS/feature/validvideo
+
+      missing_mode: 6

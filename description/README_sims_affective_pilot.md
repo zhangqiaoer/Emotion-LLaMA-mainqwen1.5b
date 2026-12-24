@@ -21,7 +21,7 @@ Output:
 Set credentials in the shell. Do not write the key into scripts.
 
 ```bash
-export ALIYUN_ACCESS_KEY_SECRET='sk-9b53e0047215461b89d95f4d3a8462c1'
+export ALIYUN_ACCESS_KEY_SECRET='<your-api-key>'
 export ALIYUN_BASE_URL='https://dashscope.aliyuncs.com/compatible-mode/v1'
 
 python description/annotate_sims_affective_qwen.py --model qwen3-max --limit 5

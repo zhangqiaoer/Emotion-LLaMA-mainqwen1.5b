@@ -1,22 +1,32 @@
 __pycache__/
 *.pyc
 *.log
+*.swp
+*.swo
+*.swn
 
-# datasets
-dataset/
-datasets/
-data/
-videos/
-audio/
-frames/
+# local runtime / experiment artifacts
+/logs/
+/backups/
+/torchinductor_zy/
+/unsloth_compiled_cache/
+opencode-session-*.json
+
+# datasets (root-level data directories only)
+/dataset/
+/datasets/
+/data/
+/videos/
+/audio/
+/frames/
 
 # checkpoints / models
-checkpoints/
-checkpoint/
-outputs/
-results/
-runs/
-wandb/
+/checkpoints/
+/checkpoint/
+/outputs/
+/results/
+/runs/
+/wandb/
 *.pt
 *.pth
 *.ckpt
